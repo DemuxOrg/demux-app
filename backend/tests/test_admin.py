@@ -57,6 +57,11 @@ ALLOWED_FIELDS = {
     # demo inbox (synthetic data written by admins; `error` is our own failure message)
     "configured", "inbox_email", "model", "seeds", "thread_count", "threads_created",
     "messages_created", "error", "finished_at", "removed",
+    # access: login / Stripe billing emails (like the users table), the note the admin
+    # typed, statuses, dates and Stripe ids. Never card or payment details.
+    "access", "grants", "customers", "stripe_configured", "webhook_configured", "note",
+    "expires_at", "revoked_at", "granted_by", "has_account", "stripe_customer_id",
+    "trial_ends_at", "active", "updated_at", "synced",
     # evals: scores, statuses, versions, costs, and text from the committed synthetic
     # fixtures in backend/eval/agent/scenarios (labels, check specs and details, the
     # agent's questions on fixture mail), never a user's inbox
@@ -93,6 +98,7 @@ def admin_paths() -> list[tuple[str, str]]:
             concrete = path.replace("{user_id}", str(uuid.uuid4()))
             concrete = concrete.replace("{workspace_id}", str(uuid.uuid4()))
             concrete = concrete.replace("{eval_id}", str(uuid.uuid4()))
+            concrete = concrete.replace("{grant_id}", str(uuid.uuid4()))
             out += [(method.upper(), concrete) for method in ops]
     return out
 

@@ -51,14 +51,16 @@ Open <http://localhost:3000> (backend status should say *ok*) and <http://localh
 
 | Path | Responsible for |
 |---|---|
-| `app-kit/src/` | The component kit: shadcn-style primitives (`ui/`), blocks such as Board, DataTable, Timeline, Calendar, Chart, Dashboard (`blocks/`), data helpers (`lib/data.ts`), the runtime that compiles the app's JSX and renders it (`index.tsx`), and `catalog.md`, the agent's reference. `make kit` builds it. |
+| `app-kit/src/studio.tsx`, `studio.md`, `runtime.tsx` | The studio runtime of v3 apps (the ones the interface designer writes): React, Recharts, `Icon`, data helpers as globals, plus the JSX compile + render shared with the kit. `studio.md` is the designer's reference. |
+| `backend/app/agent/designer.py` | The interface designer: the UI model (`UI_MODEL`) designs and writes every app, checked and fixed in a loop. Builds call it; edits reach it through `change_interface`. |
+| `app-kit/src/` | The component kit (older v2 apps): shadcn-style primitives (`ui/`), blocks such as Board, DataTable, Timeline, Calendar, Chart, Dashboard (`blocks/`), data helpers (`lib/data.ts`), the runtime that compiles the app's JSX and renders it (`index.tsx`), and `catalog.md`, the agent's reference. `make kit` builds it. |
 | `backend/app/agent/kit/` | The built kit (`kit.js`, `kit.css`, `catalog.md`), committed: the shell inlines it into every v2 app. |
 | `backend/app/agent/shell.py` | The fixed iframe shell: CSP, fonts, tokens, palettes, bridge; v1 (old HTML apps) or v2 (kit apps) by `app_runtime`. |
 | `backend/app/agent/palettes.py` | The five palettes (theme.md §10.3). |
 | `backend/app/agent/appcheck.py` | Static rules + headless render check every app must pass before it is stored. |
 | `backend/app/agent/gallery.py` | Every kit block on sample data through the real shell (`uv run python -m app.agent.gallery out.html teal`). |
-| `backend/app/services/setup.py` + `POST /workspaces/{id}/setup` | The user's setup answers during a build: look, clarifying questions, layouts. |
-| `frontend/src/components/workspace/BuildFlow.tsx` | The five-step build screen (theme.md §7.10). |
+| `backend/app/services/setup.py` + `POST /workspaces/{id}/setup` | The user's answers to the build's clarifying questions (`ask_user`). |
+| `frontend/src/components/workspace/BuildFlow.tsx` | The three-step build screen (theme.md §7.10). |
 
 ### Root files
 
@@ -109,13 +111,16 @@ HTTP request
 | `schemas/workspace.py` | Pydantic request/response shapes (`WorkspaceCreate`, `WorkspaceRead`). API boundary only. |
 | `services/workspaces.py` | list / create / get / delete workspaces, and the **max 2 per user** rule. |
 | `services/users.py` | The user's first and last name (`PATCH /me`, from the profile page). |
-| `api/deps.py` | `get_current_user`: resolves the better-auth session cookie to a verified user (dev user with Gmail in `ENV=test`). |
+| `api/deps.py` | `get_current_user`: resolves the better-auth session cookie to a verified user (dev user with Gmail in `ENV=test`). `get_entitled_user`: 402 without access. `get_stripe`: the Stripe client. |
 | `api/routes/auth.py` | Gmail connection (`/auth/google/login?next=` → Google → `/callback`, needs a signed-in user, returns to the page it started from) and `GET` / `PATCH /me`. |
 | `auth/session.py`, `auth/google.py` | Session-cookie lookup in `auth_sessions`; Gmail OAuth, encrypted tokens, refresh. |
 | `models/auth.py` | Tables written by better-auth (sessions, password accounts, email codes); owned by Alembic. |
 | `api/routes/health.py` | `GET /api/v1/health` — runs `SELECT 1`, returns 503 if the DB is down. |
 | `api/routes/workspaces.py` | `GET/POST /api/v1/workspaces`, `GET/DELETE /api/v1/workspaces/{id}`. |
-| `api/routes/admin.py`, `services/admin.py`, `schemas/admin.py` | `/api/v1/admin`: usage overview, users, user and workspace detail (staff only, see CLAUDE.md § Admin). |
+| `api/routes/admin.py`, `services/admin.py`, `schemas/admin.py` | `/api/v1/admin`: usage overview, users, user and workspace detail, access (free-access grants, Stripe customers) (staff only, see CLAUDE.md § Admin). |
+| `services/access.py`, `models/access.py` | Who may sign up and use Demux: the access rule, free-access grants, `billing_customers` (see `docs/ACCESS.md`). |
+| `services/billing.py`, `billing/stripe_api.py` | Mirrors Stripe customers and subscriptions (read-only REST client, webhook signature check). |
+| `api/routes/billing.py`, `schemas/billing.py` | Server-to-server: the Stripe webhook and the sign-up check the frontend asks before creating an account. Not in the OpenAPI schema. |
 | `models/usage.py` | `llm_calls` (one row per LLM call, priced at call time) and `mailbox_daily_stats` (messages received per user per day, counted from ids). |
 | `models/admin.py`, `services/admin_audit.py` | `admin_audit` (who viewed what) and `demo_seeds`. |
 | `services/demo.py`, `mail/demo_inbox.py` | Demo inbox: the LLM writes synthetic threads for a persona, IMAP appends them to `TEST_GMAIL`. Run by the worker. |
@@ -172,13 +177,13 @@ curl -X POST localhost:8000/api/v1/workspaces \
 | `src/proxy.ts` | Sends visitors without a session cookie to `/login`. |
 | `src/app/login/page.tsx` + `components/auth/` | Sign in / create account, then the 6-digit email code. |
 | `src/app/api/auth/[...all]/route.ts`, `src/lib/auth.ts`, `src/lib/email.ts` | better-auth server (Postgres, email OTP) and the SMTP sender. |
-| `src/app/(app)/layout.tsx` + `components/shell/` | The signed-in shell (the `(app)` route group adds no URL segment): the Notion-like sidebar (Create workspace, the workspace list, the account menu, Log out) and the `me` + workspace list it shares with pages through `useShell()`. |
+| `src/app/(app)/layout.tsx` + `components/shell/` | The signed-in shell (the `(app)` route group adds no URL segment): the Notion-like sidebar (Create workspace, the workspace list, the account menu, Log out) and the `me` + workspace list it shares with pages through `useShell()`. `WorkspacesLanding.tsx` is `/workspaces`, the list of workspaces where sign-in lands. |
 | `src/app/(app)/workspaces/page.tsx` | `/workspaces` — where sign-in lands: opens the last workspace, else Create. |
 | `src/app/(app)/workspaces/new/page.tsx` + `components/home/` | `/workspaces/new` — connect Gmail if needed, then "Hello, first name" and the prompt card. |
 | `src/app/(app)/profile/page.tsx` + `components/profile/` | `/profile` — edit first and last name (`PATCH /me`), see the sign-in email, connect or switch Gmail. |
 | `src/lib/gmail.ts` | Sending the user to Google to connect Gmail and reading the result when they come back. |
 | `src/app/(app)/workspaces/[id]/page.tsx` | `/workspaces/<id>` — server wrapper that reads the id and renders the client component below. |
-| `src/components/WorkspaceDetail.tsx` + `components/workspace/` | Workspace view: build progress, the generated app in a sandboxed iframe, the chat drawer. |
+| `src/components/WorkspaceDetail.tsx` + `components/workspace/` | Workspace view: build progress and the generated app in a sandboxed iframe (the chat drawer is hidden for the MVP). |
 | `src/components/ui/`, `brand/`, `motion/` | Buttons, fields, spinner; the logo; calm view transitions. |
 | `src/lib/api.ts` | Typed `fetch` wrapper (`api.listWorkspaces()`, …). Sends cookies; throws `ApiError` built from the backend error format. |
 | `src/lib/api-types.ts` | **Generated** by `make gen-api` from the OpenAPI schema. Never edit by hand. |
@@ -210,7 +215,7 @@ Keep components server-side by default; add `"use client"` only where there is i
 
 - **Done:** login (better-auth, email code) and the Gmail connection (backend OAuth). Not built yet: phone / SMS sign-in, password reset.
 - **Later:** Gmail fetch + LLM extraction in `backend/app/pipeline/`, workspace rendering components in `frontend/src/components/`, background refresh.
-- **Done:** UI generation v2 (component kit, palettes, setup questions, layouts, progress screen): see `docs/UI_GENERATION_PLAN.md` and the UI generation table in §3.
+- **Done:** UI generation v2 (component kit, palettes, clarifying questions, progress screen; the look and layout steps were removed on 2026-11-26): see `docs/UI_GENERATION_PLAN.md` and the UI generation table in §3.
 
 ## 8. Troubleshooting
 

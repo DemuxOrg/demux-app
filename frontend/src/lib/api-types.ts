@@ -96,6 +96,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/access/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Access
+         * @description Re-read this user's Stripe customers now (after subscribing on the landing page).
+         */
+        post: operations["refresh_access_api_v1_me_access_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces": {
         parameters: {
             query?: never;
@@ -144,8 +164,7 @@ export interface paths {
         put?: never;
         /**
          * Update Setup
-         * @description The user's answer to a setup step while the workspace is built: the look, the
-         *     answers to the clarifying questions, or the layouts.
+         * @description One question moment's answer while the workspace is built (theme.md §7.15).
          */
         post: operations["update_setup_api_v1_workspaces__workspace_id__setup_post"];
         delete?: never;
@@ -316,8 +335,11 @@ export interface paths {
         };
         /**
          * App Shell
-         * @description The fixed <head> content (CSP, base CSS, bridge) every app iframe is wrapped in,
-         *     and the palettes it knows (for the palette tiles).
+         * @description The fixed <head> content (CSP, fonts, bridge, and the runtime's libraries) every
+         *     app iframe of that runtime is wrapped in, and the palettes v1 and v2 apps use.
+         *
+         *     Cached by the browser and revalidated with its ETag on every use (`no-cache`): a
+         *     repeat visit gets a 304 instead of the ~600 KB (gzipped) body.
          */
         get: operations["app_shell_api_v1_app_shell_get"];
         put?: never;
@@ -447,6 +469,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Access State */
+        get: operations["access_state_api_v1_admin_access_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/access/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Grant
+         * @description Give an email free access (or renew it). They sign up with that email.
+         */
+        post: operations["create_grant_api_v1_admin_access_grants_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/access/grants/{grant_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Grant */
+        post: operations["revoke_grant_api_v1_admin_access_grants__grant_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/access/stripe-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stripe Sync
+         * @description Re-read every Stripe customer (first deploy, or after a webhook outage).
+         */
+        post: operations["stripe_sync_api_v1_admin_access_stripe_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/evals": {
         parameters: {
             query?: never;
@@ -503,6 +599,21 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AccessInfo
+         * @description Why the user may (or may not) use Demux (app/services/access.py).
+         */
+        AccessInfo: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "admin" | "subscription" | "grant" | "trial" | "none";
+            /** Ends At */
+            ends_at?: string | null;
+            /** Subscribe Url */
+            subscribe_url?: string | null;
+        };
         /** ActiveRun */
         ActiveRun: {
             /**
@@ -521,6 +632,45 @@ export interface components {
             created_at: string;
             setup?: components["schemas"]["SetupState"] | null;
         };
+        /** AdminAccessState */
+        AdminAccessState: {
+            /** Stripe Configured */
+            stripe_configured: boolean;
+            /** Webhook Configured */
+            webhook_configured: boolean;
+            /** Grants */
+            grants: components["schemas"]["AdminGrant"][];
+            /** Customers */
+            customers: components["schemas"]["AdminCustomer"][];
+        };
+        /**
+         * AdminCustomer
+         * @description A Stripe customer as the access rule sees it. Ids, statuses and dates only.
+         */
+        AdminCustomer: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Email */
+            email: string;
+            /** Stripe Customer Id */
+            stripe_customer_id: string;
+            /** Status */
+            status: string;
+            /** Trial Ends At */
+            trial_ends_at: string | null;
+            /** Active */
+            active: boolean;
+            /** Has Account */
+            has_account: boolean;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** AdminEdit */
         AdminEdit: {
             /**
@@ -537,6 +687,48 @@ export interface components {
             created_at: string;
             /** Status */
             status: string;
+        };
+        /**
+         * AdminGrant
+         * @description Free access given to one login email (beta users, friends).
+         */
+        AdminGrant: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Email */
+            email: string;
+            /** Note */
+            note: string;
+            /** Status */
+            status: string;
+            /** Expires At */
+            expires_at: string | null;
+            /** Revoked At */
+            revoked_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Granted By */
+            granted_by: string | null;
+            /** Has Account */
+            has_account: boolean;
+        };
+        /** AdminGrantCreate */
+        AdminGrantCreate: {
+            /** Email */
+            email: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Expires At */
+            expires_at?: string | null;
         };
         /** AdminOverview */
         AdminOverview: {
@@ -656,6 +848,8 @@ export interface components {
             gmail_connected: boolean;
             /** Needs Reconnect */
             needs_reconnect: boolean;
+            /** Access */
+            access: string;
         };
         /** AdminWorkspace */
         AdminWorkspace: {
@@ -719,7 +913,12 @@ export interface components {
              * Runtime
              * @enum {string}
              */
-            runtime: "v1" | "v2";
+            runtime: "v1" | "v2" | "v3";
+            /**
+             * Provisional
+             * @default false
+             */
+            provisional: boolean;
         };
         /** AppShell */
         AppShell: {
@@ -1184,32 +1383,6 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** LayoutChoice */
-        LayoutChoice: {
-            /** Views */
-            views: string[];
-            /** Primary */
-            primary: string;
-        };
-        /** LayoutOption */
-        LayoutOption: {
-            /** Id */
-            id: string;
-            /** Block */
-            block: string;
-            /** Title */
-            title: string;
-            /**
-             * Description
-             * @default
-             */
-            description: string;
-            /**
-             * Recommended
-             * @default false
-             */
-            recommended: boolean;
-        };
         /** Me */
         Me: {
             /** Email */
@@ -1231,6 +1404,7 @@ export interface components {
              * @default false
              */
             is_admin: boolean;
+            access: components["schemas"]["AccessInfo"];
         };
         /** MeUpdate */
         MeUpdate: {
@@ -1346,11 +1520,9 @@ export interface components {
         };
         /**
          * SetupState
-         * @description Where a build's setup with the user stands (frontend/theme.md §7.10).
+         * @description Where a build's clarifying questions stand (frontend/theme.md §7.10).
          */
         SetupState: {
-            /** Palette */
-            palette: ("violet" | "ocean" | "teal" | "rose" | "graphite") | null;
             /**
              * Questions State
              * @enum {string}
@@ -1361,29 +1533,39 @@ export interface components {
             /** Answered */
             answered: boolean;
             /**
-             * Layout State
+             * Answered Ids
+             * @default []
+             */
+            answered_ids: string[];
+            /**
+             * Look State
+             * @default none
              * @enum {string}
              */
-            layout_state: "waiting" | "choosing" | "chosen" | "timed_out" | "auto" | "none";
-            /** Layout Options */
-            layout_options: components["schemas"]["LayoutOption"][];
-            /** Layout Primary */
-            layout_primary: string | null;
-            /** Layout Chosen */
-            layout_chosen: boolean;
+            look_state: "asking" | "answered" | "timed_out" | "from_prompt" | "none";
+            /**
+             * Look From Prompt
+             * @default false
+             */
+            look_from_prompt: boolean;
         };
         /**
          * SetupUpdate
-         * @description One setup step's answer: the look, the answers to the questions, or the layouts.
+         * @description One question moment's answer (§7.15): clarifying answers by question id (merged
+         *     into those already given), and/or how the workspace should look.
          */
         SetupUpdate: {
-            /** Palette */
-            palette?: ("violet" | "ocean" | "teal" | "rose" | "graphite") | null;
             /** Answers */
             answers?: {
                 [key: string]: string;
             } | null;
-            layout?: components["schemas"]["LayoutChoice"] | null;
+            /** Look */
+            look?: string | null;
+        };
+        /** StripeSync */
+        StripeSync: {
+            /** Synced */
+            synced: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -1628,6 +1810,26 @@ export interface operations {
         };
     };
     disconnect_gmail_api_v1_me_gmail_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+        };
+    };
+    refresh_access_api_v1_me_access_refresh_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2121,7 +2323,7 @@ export interface operations {
     app_shell_api_v1_app_shell_get: {
         parameters: {
             query?: {
-                runtime?: "v1" | "v2";
+                runtime?: "v1" | "v2" | "v3";
             };
             header?: never;
             path?: never;
@@ -2333,6 +2535,110 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DemoCleanup"];
+                };
+            };
+        };
+    };
+    access_state_api_v1_admin_access_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAccessState"];
+                };
+            };
+        };
+    };
+    create_grant_api_v1_admin_access_grants_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminGrantCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminGrant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_grant_api_v1_admin_access_grants__grant_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminGrant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stripe_sync_api_v1_admin_access_stripe_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StripeSync"];
                 };
             };
         };

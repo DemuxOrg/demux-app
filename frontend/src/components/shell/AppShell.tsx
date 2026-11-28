@@ -6,6 +6,9 @@
  *
  * - Data: the user (`/me`) and the workspace list, polled every 15 s. Pages read them
  *   with `useShell()` and call `reload()` after they change something the sidebar shows.
+ * - No access (no subscription, trial or free access: `/me` says so and the workspace
+ *   list is 402): the shell shows `NoAccess` instead of the sidebar and the page. The
+ *   poll keeps running, so the app opens again on its own once they subscribe.
  * - Layout, like Notion: from 768px the sidebar sits beside the page and pushes it, so
  *   closing it gives the page the full width. Below 768px it floats over the page with a
  *   scrim. The close button is on the right of the sidebar header; while the sidebar is
@@ -13,6 +16,8 @@
  * - `data-drawer`: "auto" (open from 768px, closed below) until the user toggles, then
  *   "open" or "closed". The CSS lives in globals.css (`dmx-shell`, `dmx-sidebar`…). Pages
  *   pad their top bar by `var(--dmx-gutter)`: room for the open button, or not.
+ * - `useFullBleed()`: a page that shows a workspace's app edge to edge (theme.md §8.4)
+ *   starts with the sidebar closed at every width, until the user toggles it.
  * - A click anywhere outside the sidebar closes it, at every width (also a click into a
  *   workspace's app, whose iframe reports only as the window losing focus).
  */
@@ -32,10 +37,14 @@ import {
 import {
   api,
   handleAuthError,
+  isNoAccess,
+  loadAppShell,
   type Me,
   type WorkspaceSummary,
 } from "@/lib/api";
+import { same } from "@/lib/useWorkspace";
 import { Drawer } from "./Drawer";
+import { NoAccess } from "./NoAccess";
 
 export const MAX_WORKSPACES = 2;
 const POLL_MS = 15000;
@@ -48,6 +57,8 @@ type Shell = {
   /** Set when the last load failed for a reason other than a missing session. */
   loadError: string | null;
   reload: () => Promise<void>;
+  /** While true, an untouched ("auto") sidebar is closed at every width. */
+  setFullBleed: (on: boolean) => void;
 };
 
 const ShellContext = createContext<Shell | null>(null);
@@ -56,6 +67,15 @@ export function useShell(): Shell {
   const shell = useContext(ShellContext);
   if (!shell) throw new Error("useShell() needs <AppShell> above it");
   return shell;
+}
+
+/** The page shows an app edge to edge: start with the sidebar closed (theme.md §7.13). */
+export function useFullBleed(on: boolean) {
+  const { setFullBleed } = useShell();
+  useEffect(() => {
+    setFullBleed(on);
+    return () => setFullBleed(false);
+  }, [on, setFullBleed]);
 }
 
 function subscribeDesktop(onChange: () => void) {
@@ -77,13 +97,23 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
 
   const reload = useCallback(async () => {
     try {
-      const [m, ws] = await Promise.all([api.me(), api.listWorkspaces()]);
+      const [m, ws] = await Promise.all([
+        api.me(),
+        api.listWorkspaces().catch((e: unknown) => {
+          if (isNoAccess(e)) return null;
+          throw e;
+        }),
+      ]);
       startTransition(() => {
-        setMe(m);
-        setWorkspaces(ws);
+        // Every 15 s: keep the same objects when nothing changed, so the sidebar and
+        // the page under it don't re-render for nothing.
+        setMe((prev) => (same(prev, m) ? prev : m));
+        setWorkspaces((prev) => (same(prev, ws ?? []) ? prev : (ws ?? [])));
+        setLocked(ws === null || m.access.status === "none");
         setLoadError(null);
       });
     } catch (e) {
@@ -94,18 +124,41 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Once the app is idle, fetch the studio app shell (~600 KB gzipped, cached by the
+  // browser with its ETag) so opening a workspace doesn't wait for it.
+  useEffect(() => {
+    const warm = () => void loadAppShell("v3").catch(() => undefined);
+    if ("requestIdleCallback" in window) {
+      const handle = requestIdleCallback(warm, { timeout: 4000 });
+      return () => cancelIdleCallback(handle);
+    }
+    const timer = setTimeout(warm, 1500);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // A hidden tab doesn't poll; it catches up as soon as it is shown again.
   useEffect(() => {
     const first = setTimeout(reload, 0);
-    const timer = setInterval(reload, POLL_MS);
+    const timer = setInterval(() => {
+      if (!document.hidden) void reload();
+    }, POLL_MS);
+    const onShow = () => {
+      if (!document.hidden) void reload();
+    };
+    document.addEventListener("visibilitychange", onShow);
     return () => {
       clearTimeout(first);
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onShow);
     };
   }, [reload]);
 
   const desktop = useDesktop();
   const [drawer, setDrawer] = useState<"auto" | "open" | "closed">("auto");
-  const open = drawer === "open" || (drawer === "auto" && desktop);
+  const [fullBleed, setFullBleed] = useState(false);
+  // An untouched sidebar is closed beside a full-bleed app; a user's toggle holds.
+  const shown = drawer === "auto" && fullBleed ? "closed" : drawer;
+  const open = shown === "open" || (shown === "auto" && desktop);
   const openRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -160,13 +213,20 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [desktop]);
 
   const shell = useMemo(
-    () => ({ me, workspaces, loadError, reload }),
+    () => ({ me, workspaces, loadError, reload, setFullBleed }),
     [me, workspaces, loadError, reload],
   );
 
+  if (locked && me)
+    return (
+      <ShellContext.Provider value={shell}>
+        <NoAccess me={me} />
+      </ShellContext.Provider>
+    );
+
   return (
     <ShellContext.Provider value={shell}>
-      <div className="dmx-shell flex min-h-dvh flex-1" data-drawer={drawer}>
+      <div className="dmx-shell flex min-h-dvh flex-1" data-drawer={shown}>
         <div
           aria-hidden
           onClick={() => setOpen(false)}
