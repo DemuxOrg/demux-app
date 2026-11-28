@@ -10,6 +10,8 @@ the old one. A rejected refresh marks the connection `needs_reconnect`.
 import uuid
 from datetime import UTC, datetime
 
+from sqlalchemy import update
+
 from app.auth import google, microsoft
 from app.auth.crypto import decrypt, encrypt
 from app.auth.oauth import TokenSet
@@ -48,16 +50,41 @@ class ConnectionTokenProvider:
                 return token
             if not conn.refresh_token_enc:
                 raise ReconnectRequired("no refresh token")
+            used = conn.refresh_token_enc
+            provider = conn.provider
+            # The refresh is an HTTP call: the user may disconnect (or reconnect) the
+            # mailbox meanwhile. Writes are conditional on the refresh token we used, so
+            # a disconnect is never undone by the new (rotated, for Microsoft) tokens.
+            same = (MailConnection.id == self._connection_id) & (
+                MailConnection.refresh_token_enc == used
+            )
             try:
-                tokens = await refresh(conn.provider, decrypt(conn.refresh_token_enc))
+                tokens = await refresh(provider, decrypt(used))
             except ReconnectRequired:
-                conn.needs_reconnect = True
+                await session.execute(
+                    update(MailConnection).where(same).values(needs_reconnect=True)
+                )
                 await session.commit()
                 raise
-            conn.access_token_enc = encrypt(tokens.access_token)
+            values = {
+                "access_token_enc": encrypt(tokens.access_token),
+                "token_expires_at": tokens.expires_at,
+            }
             if tokens.refresh_token:
-                conn.refresh_token_enc = encrypt(tokens.refresh_token)
-            conn.token_expires_at = tokens.expires_at
+                values["refresh_token_enc"] = encrypt(tokens.refresh_token)
+            stored = await session.execute(
+                update(MailConnection)
+                .where(same, MailConnection.needs_reconnect.is_(False))
+                .values(**values)
+            )
             await session.commit()
+            if stored.rowcount == 0:
+                # Changed meanwhile: disconnected or expired (stop), or refreshed or
+                # reconnected elsewhere (our new access token is still valid).
+                current = await session.get(
+                    MailConnection, self._connection_id, populate_existing=True
+                )
+                if current is None or not current.refresh_token_enc or current.needs_reconnect:
+                    raise ReconnectRequired("mailbox disconnected")
             self._cached = (tokens.access_token, tokens.expires_at)
             return tokens.access_token
