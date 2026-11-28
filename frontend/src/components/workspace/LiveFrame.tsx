@@ -8,10 +8,10 @@
  *   that one reports rendered it crossfades in (300 ms) and the old frame is dropped:
  *   one swap per build, never a blank frame. A later app change swaps the same way.
  * - Each frame keeps its own copy of the shell and app it was made with, so nothing
- *   reloads an iframe except a new app. The same frame stays from build to ready.
- * - `cover` (before the first record): shown over the frames, which boot underneath.
+ *   reloads an iframe except a new app. The same frame stays from build to ready: during
+ *   the build it boots hidden under the build card (`BuildCard`).
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AppFrame } from "@/components/AppFrame";
 import type { AppDoc } from "@/lib/api";
 
@@ -24,7 +24,6 @@ export function LiveFrame({
   data,
   changed,
   palette,
-  cover,
   onError,
 }: {
   app: AppDoc | null;
@@ -32,7 +31,6 @@ export function LiveFrame({
   data: unknown;
   changed: string[];
   palette: string;
-  cover: ReactNode | null;
   onError: (message: string | null) => void;
 }) {
   const [frames, setFrames] = useState<Doc[]>([]);
@@ -94,11 +92,6 @@ export function LiveFrame({
           </div>
         );
       })}
-      {cover && (
-        <div className="absolute inset-0 grid place-items-center bg-surface">
-          {cover}
-        </div>
-      )}
     </div>
   );
 }

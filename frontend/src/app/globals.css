@@ -100,8 +100,7 @@
   --animate-dmx-breathe: dmx-breathe 2.4s ease-in-out infinite;
   --animate-dmx-flow: dmx-flow 1.8s linear infinite;
   --animate-dmx-rise: dmx-rise 0.32s var(--ease-dmx) both;
-  /* Question moments (theme.md §7.15): the scrim, the logo, the options, the exit. */
-  --animate-dmx-dim: dmx-fade 250ms var(--ease-dmx) both;
+  /* Question moments (theme.md §7.15), inside the build card: the logo, the options. */
   --animate-dmx-speak: dmx-speak 220ms var(--ease-dmx-out) both;
   --animate-dmx-options: dmx-fade 150ms var(--ease-dmx) both;
   @keyframes dmx-speak {

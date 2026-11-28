@@ -7,29 +7,30 @@
  * Lives in the app shell: the sidebar holds navigation and the account (no back button,
  * no avatar here).
  *
- * - Building: the live build (§7.10): top bar, the strip (real facts, the reading bar,
- *   Cancel) and the app panel filling in, records paced one by one; question moments
- *   (§7.15) over it when Demux needs an answer, one at a time.
+ * - Building: the live build (§7.10): the top bar and one build card on the sky, its top
+ *   edge filling with the build's progress, its text following the build (real facts,
+ *   Cancel); question moments (§7.15) inside the card when Demux needs an answer, one at
+ *   a time. The app frame boots hidden underneath, records paced into it one by one.
+ *   When the build ends, the bar fills, then the card fades out as the app fades in.
  * - Failed: the reason and "Try again".
  * - Ready: the generated app full bleed, edge to edge beside the sidebar (which starts
  *   closed here), so its own look never sits inside Demux's sky. Demux's controls float
  *   over its top-right corner (§7.11 floating bar): sync status or the run chip, and ⋯
  *   (Rename, Open in new tab, Delete). No Undo and no chat in the MVP, no sync button.
- * - Building and ready share one app panel and frame: the frame is never reloaded when
- *   the build ends (only a new app swaps it, without a blank).
+ * - Building and ready share one app frame: the frame is never reloaded when the build
+ *   ends (only a new app swaps it, without a blank).
  *
  * Loading and polling live in `useWorkspace` (shared with the app-alone page). If
  * loading takes long, the spinner offers a reload.
  */
 import { ChevronLeft, X } from "lucide-react";
-import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { LogoMark } from "@/components/brand/Logo";
 import {
+  buildProgress,
+  buildStatus,
   pendingMoments,
-  readingShare,
-  stripLine,
   userPartDone,
   type Moment,
 } from "@/components/build/model";
@@ -41,26 +42,25 @@ import {
 import { StatusChip, SyncStatus } from "@/components/StatusChip";
 import { Button, ButtonLink } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
+import { BuildCard } from "@/components/workspace/BuildCard";
 import { LiveFrame } from "@/components/workspace/LiveFrame";
-import { LiveStrip } from "@/components/workspace/LiveStrip";
 import { MoreMenu } from "@/components/workspace/MoreMenu";
 import { api, ApiError, handleAuthError } from "@/lib/api";
 import { PROVIDERS, readable, reconnectUrl, useMailReturn } from "@/lib/mail";
 import { saveDraftPrompt } from "@/lib/draft";
 import { useRecordDrip, type Data } from "@/lib/useRecordDrip";
+import { useReducedMotion } from "@/lib/useReducedMotion";
 import { useWorkspace } from "@/lib/useWorkspace";
 import { useCanonicalWorkspaceUrl } from "@/lib/useCanonicalWorkspaceUrl";
 import { workspacePath } from "@/lib/workspaceUrl";
 
-// Only builds with an open question download it (theme.md §7.15).
-const QuestionMoments = dynamic(
-  () => import("@/components/workspace/QuestionMoment"),
-  { ssr: false },
-);
-
 const TIMEOUT_NOTE = "We went ahead with the recommended answers.";
 const DONE_NOTE =
   "That's everything we need from you. You can close this page; your workspace will be ready here.";
+const READY_TITLE = "Your workspace is ready";
+/** The end of a build (theme.md §7.10): the bar fills, then the card and the app swap. */
+const FILL_MS = 700;
+const FADE_MS = 300;
 
 export function WorkspaceDetail({ id }: { id: string }) {
   const router = useRouter();
@@ -105,8 +105,26 @@ export function WorkspaceDetail({ id }: { id: string }) {
   const building = ws?.status === "building" || !!buildRun;
   const failed = ws?.status === "failed" && !building;
 
+  // A build that ends here as ready: "fill" (the bar to 100%), then "fade" (the card out,
+  // the app in). A reload on a ready workspace, or a failed build, skips it.
+  const reduced = useReducedMotion();
+  const [wasBuilding, setWasBuilding] = useState(building);
+  const [exit, setExit] = useState<null | "fill" | "fade">(null);
+  if (building !== wasBuilding) {
+    setWasBuilding(building);
+    setExit(!building && !failed && !reduced ? "fill" : null);
+  }
+  useEffect(() => {
+    if (!exit) return;
+    const t = setTimeout(
+      () => setExit(exit === "fill" ? "fade" : null),
+      exit === "fill" ? FILL_MS : FADE_MS,
+    );
+    return () => clearTimeout(t);
+  }, [exit]);
+
   // The app (or its loading state) takes the whole page: start with the sidebar closed.
-  useFullBleed(ws ? !building && !failed : !error);
+  useFullBleed(ws ? !building && !failed && exit !== "fill" : !error);
 
   const onAppError = useCallback((m: string | null) => setAppError(m), []);
 
@@ -356,42 +374,25 @@ export function WorkspaceDetail({ id }: { id: string }) {
     );
 
   const events = buildRun?.events ?? [];
-  const line = stripLine(events, ws.record_counts);
-  const hasRecords = Object.entries(drip.data ?? {}).some(
-    ([t, r]) => !t.startsWith("_") && r && Object.keys(r).length > 0,
-  );
-  const stripNote =
-    note ?? (building && userPartDone(setup) ? DONE_NOTE : null);
+  const phase = exit
+    ? { title: READY_TITLE, detail: null }
+    : buildStatus(events, ws.record_counts);
+  const progress = buildProgress(events);
+  const cardNote = exit
+    ? null
+    : (note ?? (building && userPartDone(setup) ? DONE_NOTE : null));
+  // The build card covers the page until the workspace is ready (and through its exit).
+  const covered = building || exit !== null;
 
   // Building and ready: one tree, so the app frame survives the end of the build.
   return (
-    <div className="flex h-dvh flex-col">
-      {building && (
-        <TopBar name={ws.name} status={ws.status} kind={ws.active_run?.kind} />
-      )}
-      {building && hasBanner && (
-        <div className="flex flex-col gap-3 px-4 pb-3 sm:px-6 lg:px-8">
-          {banners}
-        </div>
-      )}
-      {building && (
-        <LiveStrip
-          line={line}
-          share={readingShare(events)}
-          note={stripNote}
-          onCancel={cancelBuild}
-        />
-      )}
-
-      <main
-        className={`relative min-h-0 flex-1 transition-[padding] duration-[360ms] ease-dmx-out motion-reduce:transition-none ${
-          building ? "px-3 pb-3 sm:px-4 sm:pb-4" : ""
-        }`}
-      >
+    <div className="relative h-dvh">
+      <main className="absolute inset-0">
         <section
           aria-label="Workspace app"
-          className={`relative h-full overflow-hidden transition-[border-radius] duration-[360ms] ease-dmx-out motion-reduce:transition-none ${
-            building ? "rounded-xl bg-surface shadow-panel" : ""
+          inert={covered}
+          className={`relative h-full overflow-hidden transition-opacity duration-300 ease-dmx motion-reduce:transition-none ${
+            covered && exit !== "fade" ? "opacity-0" : ""
           }`}
         >
           {app && shell && drip.data ? (
@@ -402,21 +403,6 @@ export function WorkspaceDetail({ id }: { id: string }) {
               changed={drip.changed}
               palette={ws.palette}
               onError={onAppError}
-              cover={
-                building && !hasRecords ? (
-                  // Empty under a question moment: the logo would sit behind the question.
-                  moments.length > 0 ? (
-                    <span />
-                  ) : (
-                    <div className="flex flex-col items-center gap-4 px-6 text-center">
-                      <LogoMark size={56} className="animate-dmx-breathe" />
-                      <p className="text-[15px] font-medium text-ink-2">
-                        {line}
-                      </p>
-                    </div>
-                  )
-                ) : null
-              }
             />
           ) : (
             <div
@@ -428,7 +414,7 @@ export function WorkspaceDetail({ id }: { id: string }) {
           )}
         </section>
 
-        {!building && (
+        {!covered && (
           <>
             {/* Floating bar (§7.11): over the app's top-right corner, as small as it can be. */}
             <div
@@ -485,8 +471,40 @@ export function WorkspaceDetail({ id }: { id: string }) {
         )}
       </main>
 
-      {moments.length > 0 && (
-        <QuestionMoments moments={moments} onAnswer={answerMoment} />
+      {covered && (
+        // The live build (§7.10): top bar, banners, and the build card on the sky.
+        <div
+          className={`absolute inset-0 flex flex-col transition-opacity duration-300 ease-dmx motion-reduce:transition-none ${
+            exit === "fade" ? "pointer-events-none opacity-0" : ""
+          }`}
+        >
+          <TopBar
+            name={ws.name}
+            status={ws.status}
+            kind={ws.active_run?.kind}
+          />
+          {building && hasBanner && (
+            <div className="flex flex-col gap-3 px-4 pb-3 sm:px-6 lg:px-8">
+              {banners}
+            </div>
+          )}
+          <div className="flex min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-[clamp(16px,8vh,96px)] sm:px-6">
+            {/* `m-auto`: centred, and scrolls instead of clipping on a short screen. */}
+            <div className="m-auto flex w-full justify-center">
+              <BuildCard
+                title={phase.title}
+                detail={phase.detail}
+                value={progress.value}
+                limit={progress.limit}
+                ready={exit !== null}
+                note={cardNote}
+                moments={moments}
+                onAnswer={answerMoment}
+                onCancel={cancelBuild}
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

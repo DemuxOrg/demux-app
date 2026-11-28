@@ -69,28 +69,34 @@ export function latestEvent(events: RunEvent[]): string | null {
   return null;
 }
 
-/** The live build strip's line (theme.md §7.10), from the run's events and counts. */
-export function stripLine(
+/** The build card's status (theme.md §7.10): the phase as a title, and its real facts
+ *  ("48 of 120 threads · 14 invoices found") as details, from the run's events and counts. */
+export function buildStatus(
   events: RunEvent[],
   recordCounts: Record<string, number>,
-): string {
+): { title: string; detail: string | null } {
   const progress = readingProgress(events);
   const reading = readingTrack(events, progress);
-  if (reading === "waiting") return "Looking through your mail";
+  if (reading === "waiting")
+    return { title: "Looking through your mail", detail: null };
   if (reading === "working") {
-    const parts = ["Reading your emails"];
+    const parts: string[] = [];
     if (progress)
       parts.push(`${progress.done} of ${plural(progress.total, "thread")}`);
     const top = Object.entries(recordCounts)
       .filter(([t]) => !t.startsWith("_"))
       .sort((a, b) => b[1] - a[1])[0];
     if (top) parts.push(`${plural(top[1], top[0])} found`);
-    return parts.join(" · ");
+    return { title: "Reading your emails", detail: parts.join(" · ") || null };
   }
   const last = [...events].reverse().find((e) => e.phase === "app")?.label;
-  return last === "Adjusting the interface to your data"
-    ? "Checking it against your data"
-    : "Building the interface";
+  return {
+    title:
+      last === "Adjusting the interface to your data"
+        ? "Checking it against your data"
+        : "Building the interface",
+    detail: null,
+  };
 }
 
 /** Threads read ÷ threads found, 0–1 (1 once reading is done). */
@@ -98,6 +104,46 @@ export function readingShare(events: RunEvent[]): number {
   const progress = readingProgress(events);
   if (readingTrack(events, progress) === "done") return 1;
   return progress?.total ? progress.done / progress.total : 0;
+}
+
+/** Design-agent steps that count as "understanding the request" done (it has at most 16). */
+const DESIGN_STEPS = 12;
+/** How far the bar may creep past the real progress, and its ceiling before ready. */
+const CREEP_AHEAD = 0.08;
+const CREEP_MAX = 0.95;
+
+/**
+ * The whole build's progress, 0–1, for the build card's top edge (theme.md §7.10), from
+ * real events only: started 3% · understanding the request 15% (design steps) · collecting
+ * the emails 4% · reading 55% × threads read ÷ found · the interface designed 18% · the
+ * final check 2%. The last 3% is the workspace being ready (the caller shows 100%).
+ * `limit` is how far the bar may creep before the next event.
+ */
+export function buildProgress(events: RunEvent[]): {
+  value: number;
+  limit: number;
+} {
+  const collecting = events.some((e) => e.phase === "process");
+  const designSteps = events.filter((e) => e.phase === "design").length;
+  const reading = readingProgress(events);
+  const designed = events.some(
+    (e) =>
+      e.phase === "app" &&
+      (DESIGNER[e.label]?.done || e.label.startsWith("Used a simple")),
+  );
+  const checking = events.some(
+    (e) => e.label === "Adjusting the interface to your data",
+  );
+  const value =
+    0.03 +
+    0.15 * (collecting ? 1 : Math.min(1, designSteps / DESIGN_STEPS)) +
+    0.04 * (reading ? 1 : 0) +
+    0.55 * (collecting ? readingShare(events) : 0) +
+    0.18 * (designed ? 1 : 0) +
+    0.02 * (checking ? 1 : 0);
+  // Until the emails are being collected, the bar stays inside "understanding the request".
+  const phaseEnd = collecting ? CREEP_MAX : 0.18;
+  return { value, limit: Math.min(phaseEnd, value + CREEP_AHEAD) };
 }
 
 /** One question moment (theme.md §7.15). */
