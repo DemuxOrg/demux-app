@@ -1,8 +1,11 @@
 """Workspace business logic.
 
 Responsible for everything that can be done with workspaces: list, create (enforcing
-the MVP limit of 2 per user, and enqueuing the build), get, rename, delete, rebuild.
-Routes call these functions and stay thin.
+the MVP limit of 2 per user, attaching the mailbox it reads, and enqueuing the build),
+get, rename, delete, rebuild. Routes call these functions and stay thin.
+
+Each workspace reads its own Gmail or Outlook connection (app/services/connections.py):
+creating one takes the connection the user just made on the create page.
 
 HARD RULE: every query filters by `user_id`. A workspace owned by someone else is
 reported as "not found" so its existence is never leaked.
@@ -14,32 +17,13 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.look import build_look_input
-from app.auth.google import gmail_connected
-from app.core.errors import AppError, ConflictError, NotFoundError
+from app.core.errors import ConflictError, NotFoundError
 from app.models.run import ProcessedMessage, RunKind
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceStatus, provisional_name
-from app.services import runs
+from app.services import connections, runs
 
 MAX_WORKSPACES_PER_USER = 2
-
-
-class ReconnectRequiredError(AppError):
-    status_code = 409
-    code = "reconnect_required"
-
-
-class GmailNotConnectedError(AppError):
-    status_code = 409
-    code = "gmail_not_connected"
-
-
-def require_gmail(user: User, action: str) -> None:
-    """Raise unless the worker can read this user's mail. `action` ends the message."""
-    if not gmail_connected(user):
-        raise GmailNotConnectedError(f"Connect Gmail {action}.")
-    if user.needs_reconnect:
-        raise ReconnectRequiredError(f"Reconnect Gmail {action}.")
 
 
 async def list_workspaces(session: AsyncSession, user_id: uuid.UUID) -> list[Workspace]:
@@ -59,13 +43,14 @@ async def create_workspace(
     prompt: str,
     name: str | None = None,
     *,
+    connection_id: uuid.UUID | None = None,
     enqueue_build: bool = True,
 ) -> Workspace:
-    # Serialize creates per user so concurrent requests can't all pass the limit check.
+    """`connection_id`: the mailbox the workspace reads, one of the user's connections
+    not yet used by a workspace. Default: the one they connected last on the create page."""
+    # Serialize creates per user so concurrent requests can't all pass the limit check
+    # (or take the same connection).
     await session.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
-    user = await session.get(User, user_id)
-    if user is not None:
-        require_gmail(user, "before creating a workspace")
     count = await session.scalar(
         select(func.count()).select_from(Workspace).where(Workspace.user_id == user_id)
     )
@@ -73,6 +58,13 @@ async def create_workspace(
         raise ConflictError(
             f"Workspace limit reached: you can have at most {MAX_WORKSPACES_PER_USER} workspaces."
         )
+    if connection_id is not None:
+        conn = await connections.get(session, user_id, connection_id)
+        if conn.workspace_id is not None:
+            raise ConflictError("That mailbox already belongs to another workspace.")
+    else:
+        conn = await connections.next_connection(session, user_id)
+    connections.require_usable(conn, "before creating a workspace")
     prompt = prompt.strip()
     workspace = Workspace(
         user_id=user_id,
@@ -84,6 +76,8 @@ async def create_workspace(
     )
     session.add(workspace)
     await session.flush()
+    if conn is not None:
+        await connections.attach(session, conn, workspace.id)
     if enqueue_build:
         await runs.enqueue(session, workspace.id, RunKind.BUILD, build_look_input(prompt))
     await session.refresh(workspace)
@@ -119,14 +113,21 @@ async def delete_workspace(
     await session.flush()
 
 
+async def require_mailbox(
+    session: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID, action: str
+) -> None:
+    """Raise unless the worker can read this workspace's mailbox."""
+    connections.require_usable(
+        await connections.for_workspace(session, user_id, workspace_id), action
+    )
+
+
 async def rebuild_workspace(
     session: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID
 ) -> Workspace:
     """'Try again' after a failed build: reset content and enqueue a new build."""
     workspace = await get_workspace(session, user_id, workspace_id)
-    user = await session.get(User, user_id)
-    if user is not None:
-        require_gmail(user, "first")
+    await require_mailbox(session, user_id, workspace.id, "first")
     await runs.enqueue(session, workspace.id, RunKind.BUILD, build_look_input(workspace.prompt))
     workspace.status = WorkspaceStatus.BUILDING
     workspace.last_error = None

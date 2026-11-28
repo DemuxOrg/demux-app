@@ -1,0 +1,373 @@
+"""Outlook mailbox (read-only) over Microsoft Graph v1.0 with httpx.
+
+Same interface as GmailMailbox (app/mail/base.py), so the agent cannot tell them apart.
+A Gmail thread is an Outlook *conversation* (`conversationId`).
+
+- `search`, `search_ids`: the agent's Gmail-style query is translated to KQL
+  (app/mail/kql.py) for `GET /me/messages?$search=...`. Graph returns up to 1,000
+  messages sorted by sent date, newest first, and `$search` cannot be combined with
+  `$filter`, so the date window is applied here: messages outside it are skipped, and
+  paging stops at the first page entirely older than the window. Matching messages are
+  grouped into conversation ids, newest first. A query that translates to nothing
+  lists recent mail with `$filter` on `receivedDateTime` instead.
+- `get_thread`: the conversation's messages (`$filter=conversationId eq '...'`) with
+  plain-text bodies (`Prefer: outlook.body-content-type="text"`, HTML stripped as a
+  fallback); attachment names only.
+- `count_received`: message ids per day (admin usage stats); no message is read.
+
+Like Gmail's default search, drafts and the Junk Email and Deleted Items folders are
+left out. Message ids are immutable ids (`Prefer: IdType="ImmutableId"`), so moving a
+message to another folder never makes it look new.
+
+Graph allows four concurrent requests per mailbox per app: the semaphore keeps to that,
+and 429/503 are retried after `Retry-After`. On a 401 the token is refreshed once.
+Never logs content: endpoints, status codes and Graph error codes only.
+"""
+
+import asyncio
+import logging
+import time
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+from urllib.parse import quote
+
+import httpx
+
+from app.mail.base import MailboxError, Message, ReconnectRequired, Thread, ThreadSummary
+from app.mail.clean import html_to_text
+from app.mail.kql import search_param, to_kql
+
+logger = logging.getLogger(__name__)
+
+API = "https://graph.microsoft.com/v1.0/me"
+PREFER = 'IdType="ImmutableId", outlook.body-content-type="text"'
+SLOW_MS = 5000
+PAGE = 100
+MAX_RETRY_AFTER_S = 30
+# Sent date can precede the received date; a page is "older than the window" only when
+# every message on it was sent more than this before the window starts.
+SENT_SLACK = timedelta(days=1)
+HIDDEN_FOLDERS = ("junkemail", "deleteditems", "drafts")
+NOT_RECEIVED_FOLDERS = (*HIDDEN_FOLDERS, "sentitems")
+
+
+class TokenProvider(Protocol):
+    async def get(self, force_refresh: bool = False) -> str: ...
+
+
+def _dt(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
+
+
+def _odata_time(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _address(recipient: dict[str, Any] | None) -> str:
+    email = (recipient or {}).get("emailAddress") or {}
+    name, addr = email.get("name") or "", email.get("address") or ""
+    if name and addr and name != addr:
+        return f"{name} <{addr}>"
+    return addr or name
+
+
+def _graph_code(resp: httpx.Response) -> str:
+    try:
+        return str(resp.json().get("error", {}).get("code", ""))
+    except (ValueError, AttributeError):
+        return ""
+
+
+class OutlookMailbox:
+    def __init__(
+        self,
+        tokens: TokenProvider,
+        *,
+        concurrency: int = 4,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self._tokens = tokens
+        self._sem = asyncio.Semaphore(concurrency)
+        self._client = httpx.AsyncClient(timeout=30, transport=transport)
+        self._folders: dict[str, str] | None = None
+        self._folders_lock = asyncio.Lock()
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    # ------------------------------------------------------------------ HTTP
+
+    async def _get(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        """GET a Graph path under /me (or an absolute @odata.nextLink)."""
+        if not url.startswith("https://"):
+            url = f"{API}{url}"
+        async with self._sem:
+            started = time.monotonic()
+            try:
+                return await self._request(url, params)
+            finally:
+                ms = int((time.monotonic() - started) * 1000)
+                if ms > SLOW_MS:
+                    logger.info("slow outlook request %s ms=%s", _endpoint(url), ms)
+
+    async def _request(self, url: str, params: dict[str, Any] | None) -> Any:
+        refresh = False
+        for attempt in range(4):
+            token = await self._tokens.get(force_refresh=refresh)
+            try:
+                resp = await self._client.get(
+                    url,
+                    params=params,
+                    headers={"Authorization": f"Bearer {token}", "Prefer": PREFER},
+                )
+            except httpx.TransportError as e:
+                if attempt == 3:
+                    raise MailboxError("Outlook is unreachable") from e
+                await asyncio.sleep(1 + attempt)
+                continue
+            if resp.status_code == 401:
+                if refresh:
+                    raise ReconnectRequired("outlook rejected the token")
+                refresh = True
+                continue
+            if resp.status_code in (429, 500, 502, 503, 504):
+                await asyncio.sleep(_retry_after(resp, attempt))
+                continue
+            if resp.status_code == 403:
+                raise ReconnectRequired("outlook access denied (Mail.Read missing?)")
+            if resp.status_code == 404:
+                raise MailboxError("not found")
+            if resp.status_code >= 400:
+                # e.g. a search Graph cannot parse: the caller reports it to the agent
+                # instead of failing the whole run.
+                logger.info(
+                    "outlook request rejected %s status=%s code=%s",
+                    _endpoint(url),
+                    resp.status_code,
+                    _graph_code(resp),
+                )
+                raise MailboxError(f"Outlook rejected the request (HTTP {resp.status_code})")
+            return resp.json()
+        raise MailboxError(f"Outlook request failed ({_endpoint(url)})")
+
+    async def _folder_ids(self) -> dict[str, str]:
+        """Well-known folder name → id, read once per mailbox (missing ones are skipped)."""
+        async with self._folders_lock:
+            if self._folders is None:
+
+                async def one(name: str) -> tuple[str, str | None]:
+                    try:
+                        body = await self._get(f"/mailFolders/{name}", {"$select": "id"})
+                        return name, body.get("id")
+                    except MailboxError:
+                        return name, None
+
+                found = await asyncio.gather(*(one(n) for n in NOT_RECEIVED_FOLDERS))
+                self._folders = {name: fid for name, fid in found if fid}
+        return self._folders
+
+    async def _hidden(self, names: tuple[str, ...] = HIDDEN_FOLDERS) -> set[str]:
+        folders = await self._folder_ids()
+        return {folders[n] for n in names if n in folders}
+
+    # ------------------------------------------------------------------ search
+
+    async def search(
+        self,
+        query: str,
+        max_results: int = 25,
+        after: datetime | None = None,
+        before: datetime | None = None,
+    ) -> list[ThreadSummary]:
+        ids = await self.search_ids(query, max_results, after, before)
+        summaries = await asyncio.gather(*(self._summary(c) for c in ids))
+        return [s for s in summaries if s is not None]
+
+    async def search_ids(
+        self,
+        query: str,
+        max_results: int = 25,
+        after: datetime | None = None,
+        before: datetime | None = None,
+    ) -> list[str]:
+        """Conversation ids (newest first), without fetching the conversations."""
+        return await self._search(to_kql(query), max_results, after, before)
+
+    async def search_ids_any(
+        self,
+        queries: list[str],
+        max_results: int = 25,
+        after: datetime | None = None,
+    ) -> list[str]:
+        """Conversations matching any of `queries`, newest first, in one search."""
+        kqls = [to_kql(q) for q in queries if q.strip()]
+        if not kqls or any(not k for k in kqls):  # one query matches everything
+            return await self._search("", max_results, after, None)
+        combined = " OR ".join(f"({k})" for k in kqls)
+        return await self._search(combined, max_results, after, None)
+
+    async def _search(
+        self, kql: str, max_results: int, after: datetime | None, before: datetime | None
+    ) -> list[str]:
+        hidden = await self._hidden()
+        select = "conversationId,receivedDateTime,sentDateTime,parentFolderId,isDraft"
+        if kql:
+            params: dict[str, Any] | None = {
+                "$search": search_param(kql),
+                "$select": select,
+                "$top": PAGE,
+            }
+        else:
+            window = [f"receivedDateTime ge {_odata_time(after)}"] if after else []
+            if before:
+                window.append(f"receivedDateTime lt {_odata_time(before)}")
+            params = {"$select": select, "$top": PAGE, "$orderby": "receivedDateTime desc"}
+            if window:
+                params["$filter"] = " and ".join(window)
+        ids: list[str] = []
+        seen: set[str] = set()
+        url: str | None = "/messages"
+        while url and len(ids) < max_results:
+            body = await self._get(url, params)
+            page = body.get("value", [])
+            newest_sent: datetime | None = None
+            for m in page:
+                received = _dt(m.get("receivedDateTime"))
+                sent = _dt(m.get("sentDateTime")) or received
+                if sent and (newest_sent is None or sent > newest_sent):
+                    newest_sent = sent
+                if received is None or m.get("isDraft") or m.get("parentFolderId") in hidden:
+                    continue
+                if (after and received < after) or (before and received >= before):
+                    continue
+                cid = m.get("conversationId")
+                if cid and cid not in seen:
+                    seen.add(cid)
+                    ids.append(cid)
+                    if len(ids) >= max_results:
+                        break
+            if kql and after and newest_sent and newest_sent < after - SENT_SLACK:
+                break  # sorted by sent date: everything after this page is older still
+            url, params = body.get("@odata.nextLink"), None
+        return ids[:max_results]
+
+    async def count_received(self, after: datetime, before: datetime, cap: int = 20_000) -> int:
+        """Messages received in [after, before): ids only, sent mail and drafts excluded."""
+        skip = await self._hidden(NOT_RECEIVED_FOLDERS)
+        params: dict[str, Any] | None = {
+            "$filter": (
+                f"receivedDateTime ge {_odata_time(after)} "
+                f"and receivedDateTime lt {_odata_time(before)}"
+            ),
+            "$select": "parentFolderId",
+            "$top": 1000,
+        }
+        count, url = 0, "/messages"
+        while url and count < cap:
+            body = await self._get(url, params)
+            count += sum(1 for m in body.get("value", []) if m.get("parentFolderId") not in skip)
+            url, params = body.get("@odata.nextLink"), None
+        return min(count, cap)
+
+    # ------------------------------------------------------------------ conversations
+
+    async def _conversation(self, conversation_id: str, select: str) -> list[dict[str, Any]]:
+        hidden = await self._hidden()
+        escaped = conversation_id.replace("'", "''")
+        params: dict[str, Any] | None = {
+            "$filter": f"conversationId eq '{escaped}'",
+            "$select": f"{select},isDraft,parentFolderId,receivedDateTime",
+            "$top": PAGE,
+        }
+        out: list[dict[str, Any]] = []
+        url: str | None = "/messages"
+        while url and len(out) < 500:
+            body = await self._get(url, params)
+            out += body.get("value", [])
+            url, params = body.get("@odata.nextLink"), None
+        kept = [m for m in out if not m.get("isDraft") and m.get("parentFolderId") not in hidden]
+        kept.sort(key=lambda m: m.get("receivedDateTime") or "")
+        return kept
+
+    async def _summary(self, conversation_id: str) -> ThreadSummary | None:
+        try:
+            msgs = await self._conversation(conversation_id, "from,subject,bodyPreview")
+        except MailboxError:
+            return None
+        if not msgs:
+            return None
+        senders: list[str] = []
+        for m in msgs:
+            sender = _address(m.get("from"))
+            if sender and sender not in senders:
+                senders.append(sender)
+        last = msgs[-1]
+        return ThreadSummary(
+            thread_id=conversation_id,
+            subject=msgs[0].get("subject") or "",
+            senders=senders[:5],
+            last_date=_dt(last.get("receivedDateTime")) or datetime.now(UTC),
+            message_count=len(msgs),
+            snippet=last.get("bodyPreview") or "",
+        )
+
+    async def get_thread(self, thread_id: str) -> Thread:
+        msgs = await self._conversation(
+            thread_id, "id,subject,from,toRecipients,body,bodyPreview,hasAttachments"
+        )
+        if not msgs:
+            raise MailboxError("not found")
+        files = await asyncio.gather(
+            *(self._attachment_names(m["id"]) if m.get("hasAttachments") else _none() for m in msgs)
+        )
+        messages = []
+        for m, names in zip(msgs, files, strict=True):
+            body = m.get("body") or {}
+            text = body.get("content") or ""
+            if (body.get("contentType") or "").lower() == "html":
+                text = html_to_text(text)
+            messages.append(
+                Message(
+                    message_id=m["id"],
+                    sender=_address(m.get("from")),
+                    to=[
+                        r["emailAddress"]["address"]
+                        for r in m.get("toRecipients") or []
+                        if (r.get("emailAddress") or {}).get("address")
+                    ],
+                    date=_dt(m.get("receivedDateTime")) or datetime.now(UTC),
+                    subject=m.get("subject") or "",
+                    body=text.strip() or m.get("bodyPreview") or "",
+                    attachments=names,
+                )
+            )
+        return Thread(thread_id=thread_id, messages=messages)
+
+    async def _attachment_names(self, message_id: str) -> list[str]:
+        try:
+            body = await self._get(
+                f"/messages/{quote(message_id, safe='')}/attachments",
+                {"$select": "name,isInline"},
+            )
+        except MailboxError:
+            return []
+        return [a["name"] for a in body.get("value", []) if a.get("name") and not a.get("isInline")]
+
+
+async def _none() -> list[str]:
+    return []
+
+
+def _endpoint(url: str) -> str:
+    """The resource name only (`messages`, `mailFolders`): never ids or queries."""
+    path = url.split("?", 1)[0].removeprefix(API).strip("/")
+    return path.split("/", 1)[0] or "me"
+
+
+def _retry_after(resp: httpx.Response, attempt: int) -> float:
+    try:
+        return min(float(resp.headers.get("Retry-After", "")), MAX_RETRY_AFTER_S)
+    except ValueError:
+        return 2.0 * (attempt + 1)

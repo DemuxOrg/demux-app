@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.llm import LLMReply, ToolCall
+from app.auth.crypto import encrypt
+from app.models.connection import MailConnection, MailProvider
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SMALL_MAILBOX = FIXTURES / "mailbox_small.json"
@@ -160,3 +162,35 @@ class PhaseLLM:
             ],
         }
         return LLMReply(None, calls, 100, 10, 1, raw)
+
+
+async def add_mailbox(
+    session,
+    user_id,
+    provider: MailProvider = MailProvider.GMAIL,
+    *,
+    email: str = "inbox@example.com",
+    account_id: str | None = None,
+    workspace_id=None,
+) -> MailConnection:
+    """A connected mailbox: the user's next workspace's (default) or a workspace's own.
+    Replaces the user's waiting one, like connecting again on the create page."""
+    from sqlalchemy import delete
+
+    if workspace_id is None:
+        await session.execute(
+            delete(MailConnection).where(
+                MailConnection.user_id == user_id, MailConnection.workspace_id.is_(None)
+            )
+        )
+    conn = MailConnection(
+        user_id=user_id,
+        workspace_id=workspace_id,
+        provider=provider,
+        email=email,
+        account_id=account_id or f"{provider.value}:{email}",
+        refresh_token_enc=encrypt("test-refresh-token"),
+    )
+    session.add(conn)
+    await session.flush()
+    return conn

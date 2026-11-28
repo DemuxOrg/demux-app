@@ -43,7 +43,8 @@ import { Spinner } from "@/components/ui/Spinner";
 import { LiveFrame } from "@/components/workspace/LiveFrame";
 import { LiveStrip } from "@/components/workspace/LiveStrip";
 import { MoreMenu } from "@/components/workspace/MoreMenu";
-import { api, ApiError, CONNECT_GMAIL_URL, handleAuthError } from "@/lib/api";
+import { api, ApiError, handleAuthError } from "@/lib/api";
+import { PROVIDERS, readable, reconnectUrl, useMailReturn } from "@/lib/mail";
 import { saveDraftPrompt } from "@/lib/draft";
 import { useRecordDrip, type Data } from "@/lib/useRecordDrip";
 import { useWorkspace } from "@/lib/useWorkspace";
@@ -60,7 +61,7 @@ const DONE_NOTE =
 
 export function WorkspaceDetail({ id }: { id: string }) {
   const router = useRouter();
-  const { me, workspaces, reload: reloadList } = useShell();
+  const { workspaces, reload: reloadList } = useShell();
   const { ws, app, data, shell, error, refresh } = useWorkspace(id);
   const [actionError, setActionError] = useState<string | null>(null); // until next action
   const [appError, setAppError] = useState<string | null>(null);
@@ -78,6 +79,21 @@ export function WorkspaceDetail({ id }: { id: string }) {
   }, [status, wsName, reloadList]);
 
   const active = !!ws?.active_run;
+  // The workspace's own inbox (Gmail or Outlook): a banner while it can't be read, and
+  // the provider's answer after a reconnect (theme.md §8.4).
+  const mailbox = ws?.mailbox ?? null;
+  const mailReturn = useMailReturn();
+  const [mailErrorSeen, setMailErrorSeen] = useState(false);
+  const mailError = mailErrorSeen
+    ? null
+    : mailReturn.code === "wrong_account" && mailbox
+      ? `This workspace reads ${mailbox.email}. Sign in with that account to reconnect it.`
+      : mailReturn.error;
+  const hasBanner =
+    (mailbox !== null && !readable(mailbox)) ||
+    !!mailError ||
+    !!actionError ||
+    !!(error && ws);
   const buildRun = ws?.active_run?.kind === "build" ? ws.active_run : null;
   const building = ws?.status === "building" || !!buildRun;
   const failed = ws?.status === "failed" && !building;
@@ -249,14 +265,29 @@ export function WorkspaceDetail({ id }: { id: string }) {
 
   const banners = (
     <>
-      {me?.needs_reconnect && (
+      {mailbox && !readable(mailbox) && (
         <div className="glass flex flex-wrap items-center gap-3 rounded-lg px-5 py-3 shadow-glass">
           <p className="min-w-0 flex-1 text-sm">
-            Gmail disconnected. Reconnect to keep this workspace updated.
+            {PROVIDERS[mailbox.provider].label}{" "}
+            {mailbox.needs_reconnect ? "needs reconnecting" : "is disconnected"}
+            . Reconnect to keep this workspace updated.
           </p>
-          <ButtonLink href={CONNECT_GMAIL_URL} external size="sm">
-            Reconnect Gmail
+          <ButtonLink
+            href={reconnectUrl(mailbox, "workspace")}
+            external
+            size="sm"
+          >
+            Reconnect {PROVIDERS[mailbox.provider].label}
           </ButtonLink>
+        </div>
+      )}
+      {mailError && (
+        <div
+          role="alert"
+          className="flex items-center gap-3 rounded-lg bg-danger-bg py-1 pr-1 pl-5 text-sm text-danger shadow-input"
+        >
+          <p className="min-w-0 flex-1 py-2">{mailError}</p>
+          <DismissButton onClick={() => setMailErrorSeen(true)} />
         </div>
       )}
       {(actionError || (error && ws)) && (
@@ -277,7 +308,7 @@ export function WorkspaceDetail({ id }: { id: string }) {
     return (
       <div className="flex h-dvh flex-col">
         <TopBar name={ws.name} status={ws.status} kind={ws.active_run?.kind} />
-        {(me?.needs_reconnect || actionError || (error && ws)) && (
+        {hasBanner && (
           <div className="flex flex-col gap-3 px-4 pb-3 sm:px-6 lg:px-8">
             {banners}
           </div>
@@ -331,7 +362,7 @@ export function WorkspaceDetail({ id }: { id: string }) {
       {building && (
         <TopBar name={ws.name} status={ws.status} kind={ws.active_run?.kind} />
       )}
-      {building && (me?.needs_reconnect || actionError || (error && ws)) && (
+      {building && hasBanner && (
         <div className="flex flex-col gap-3 px-4 pb-3 sm:px-6 lg:px-8">
           {banners}
         </div>

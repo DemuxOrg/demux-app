@@ -10,6 +10,8 @@ import type { components } from "./api-types";
 
 type S = components["schemas"];
 export type Me = S["Me"];
+export type Mailbox = S["MailboxRead"];
+export type MailProvider = Mailbox["provider"];
 export type Access = S["AccessInfo"];
 export type MeUpdate = S["MeUpdate"];
 export type WorkspaceSummary = S["WorkspaceSummary"];
@@ -53,8 +55,6 @@ export const API_URL =
 /** The marketing site, where people subscribe. */
 export const LANDING_URL =
   process.env.NEXT_PUBLIC_LANDING_URL || "https://www.usedemux.com";
-/** Starts the backend-owned Gmail OAuth flow (a full-page navigation, not fetch). */
-export const CONNECT_GMAIL_URL = `${API_URL}/api/v1/auth/google/login`;
 
 export class ApiError extends Error {
   constructor(
@@ -100,7 +100,9 @@ export const api = {
   me: () => request<Me>("/me"),
   updateMe: (body: MeUpdate) =>
     request<Me>("/me", { method: "PATCH", body: JSON.stringify(body) }),
-  disconnectGmail: () => request<Me>("/me/gmail", { method: "DELETE" }),
+  /** Forget one inbox's tokens (a waiting one is removed; a workspace's pauses syncing). */
+  disconnectMailbox: (id: string) =>
+    request<Me>(`/me/mailboxes/${id}`, { method: "DELETE" }),
   /** Re-read the user's subscription from Stripe ("I've subscribed, check again"). */
   refreshAccess: () => post<Me>("/me/access/refresh"),
   // ~600 KB gzipped: the browser keeps it and revalidates it with its ETag (a 304).

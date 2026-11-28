@@ -2,8 +2,9 @@
 
 /**
  * Account row at the bottom of the sidebar (theme.md §7.13), like Claude's: avatar, name
- * and login email. It opens a card above itself with the login email, the connected
- * Gmail, how many workspaces are in use, Profile (edit name, switch Gmail) and Log out.
+ * and login email. It opens a card above itself with the login email, the inboxes its
+ * workspaces read (Gmail or Outlook, one each), how many workspaces are in use, Profile
+ * (edit name, manage inboxes) and Log out.
  * Closes on outside click and Escape (Escape here doesn't also close the sidebar).
  */
 import {
@@ -16,7 +17,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
-import type { Me } from "@/lib/api";
+import type { Mailbox, Me } from "@/lib/api";
+import { readable } from "@/lib/mail";
 import { authClient } from "@/lib/auth-client";
 import { Spinner } from "@/components/ui/Spinner";
 import { MAX_WORKSPACES, useShell } from "./AppShell";
@@ -91,13 +93,7 @@ export function AccountMenu({ onNavigate }: { onNavigate: () => void }) {
           <div className="flex flex-col gap-2 border-t border-line-soft px-3 py-3 text-[13px] text-ink-2">
             <p className="flex items-center gap-2">
               <Mail size={14} aria-hidden className="shrink-0" />
-              <span className="truncate">
-                {me.needs_reconnect
-                  ? "Gmail needs reconnecting"
-                  : me.gmail_connected
-                    ? `Reading from ${me.gmail_email ?? "your Gmail"}`
-                    : "Gmail not connected"}
-              </span>
+              <span className="truncate">{inboxLine(me.mailboxes)}</span>
             </p>
             {workspaces && (
               <p className="tabular">
@@ -182,4 +178,14 @@ export function AccountMenu({ onNavigate }: { onNavigate: () => void }) {
       </button>
     </div>
   );
+}
+
+/** theme.md §7.13: which inboxes the user's workspaces read. */
+function inboxLine(mailboxes: Mailbox[]): string {
+  const used = mailboxes.filter((m) => m.workspace_id !== null);
+  if (used.some((m) => m.needs_reconnect)) return "An inbox needs reconnecting";
+  const read = [...new Set(used.filter(readable).map((m) => m.email))];
+  if (read.length === 0) return "No inbox connected";
+  if (read.length === 1) return `Reading ${read[0]}`;
+  return `Reading ${read.length} inboxes`;
 }

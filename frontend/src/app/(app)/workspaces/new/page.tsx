@@ -1,4 +1,4 @@
-/** `/workspaces/new`: connect Gmail if needed, then "Hello, name" and the prompt. */
+/** `/workspaces/new`: connect the inbox this workspace reads (Gmail or Outlook), then "Hello, name" and the prompt. */
 import type { Metadata } from "next";
 import { CreateWorkspace } from "@/components/home/CreateWorkspace";
 import { PageTransition } from "@/components/motion/PageTransition";

@@ -1,6 +1,6 @@
 # CLAUDE.md — conventions for Claude Code sessions
 
-Demux turns a user's Gmail into structured, refreshable workspaces using an LLM extraction pipeline. Phase 0 is only the skeleton. See `docs/REPO_GUIDE.md` for a full tour.
+Demux turns a user's inbox (Gmail or Outlook) into structured, refreshable workspaces using an LLM extraction pipeline. Phase 0 is only the skeleton. See `docs/REPO_GUIDE.md` for a full tour.
 
 ## Running things
 Everything goes through the `Makefile` at the repo root: `make up` / `make down` (whole stack in Docker), `make logs`, `make restart`, `make prod-up`, `make setup`, `make install`, `make db`, `make migrate`, `make backend`, `make frontend`, `make gen-api`, `make kit`, `make lint`, `make test`. Dev data: `make users` (list accounts), `make delete-user email=…`, `make wipe` (every account, keeps the schema), `make reset` (drops the whole volume).
@@ -19,13 +19,15 @@ Everything goes through the `Makefile` at the repo root: `make up` / `make down`
 
 ## Auth
 - **Login** is better-auth in the Next.js app (`frontend/src/lib/auth.ts`): email + password, verified by a 6-digit emailed code (10 minutes). Its tables (`auth_sessions`, `auth_accounts`, `auth_verifications`, login columns of `users`) are created by **Alembic**, not by better-auth (`backend/app/models/auth.py`); change both together. The backend resolves the `demux.session_token` cookie itself (`app/auth/session.py`).
-- **Gmail** is a separate connection: the **backend owns the Google OAuth flow and Gmail tokens**; the Gmail address may differ from the login email. The frontend never sees Google tokens. Don't use better-auth social providers for Gmail tokens.
-- In `ENV=test` with no cookie, `get_current_user` returns a dev user with Gmail connected.
+- **Mail** is a separate connection, **one per workspace**: each workspace reads one Gmail or Outlook inbox through its own `mail_connections` row (`app/models/connection.py`, `app/services/connections.py`), so a user's two workspaces are isolated. The **backend owns the Google and Microsoft OAuth flows and the tokens** (`app/auth/google.py`, `app/auth/microsoft.py`, `app/auth/tokens.py`); the inbox address may differ from the login email. The frontend never sees mail tokens. Don't use better-auth social providers for mail tokens.
+- A connection made on the create page waits for the user's next workspace (`workspace_id` NULL, one per user); creating the workspace attaches it. Reconnecting a workspace must use the same account. Outlook setup: `docs/OUTLOOK_SETUP.md`.
+- The agent writes Gmail search syntax for every provider; `app/mail/kql.py` translates it for Outlook (Graph `$search`). Keep both mailboxes (`app/mail/gmail.py`, `app/mail/outlook.py`) behind the same `Mailbox` interface.
+- In `ENV=test` with no cookie, `get_current_user` returns a dev user with a Gmail connected for its next workspace; a test creating a second workspace connects another first (`tests/helpers.py: add_mailbox`).
 
 ## Access (paywall)
 - Only an email with access may sign up or use the app: a Stripe subscription (`trialing` = the 14-day free trial, `active`, `past_due`), free access from `/admin/access`, or an admin. One rule: `app/services/access.py`. See `docs/ACCESS.md`.
 - Sign-up: better-auth's `user.create.before` hook calls `POST /internal/signup-check` (`INTERNAL_API_SECRET`, frontend `src/lib/access.ts`). Throw 402/503 from that hook, never 403 (better-auth turns a 403 into a fake success).
-- New user-facing routes depend on `get_entitled_user` (402 `subscription_required`), like the `/workspaces` router. `/me` stays open. The worker only syncs users with access.
+- New user-facing routes depend on `get_entitled_user` (402 `subscription_required`), like the `/workspaces` router. `/me` stays open. The worker only syncs users with access, and only workspaces whose inbox can be read.
 - Stripe is read-only here: the API's own webhook (`/billing/stripe/webhook`) re-reads the customer and fills `billing_customers`. The landing page (`DemuxUI`) owns checkout.
 - Tests: the two test users have free access (`conftest.py`); use the `no_access` fixture to test the gate.
 

@@ -34,12 +34,18 @@ class Settings(BaseSettings):
     # Used by the test suite only (see tests/conftest.py).
     TEST_DATABASE_URL: str = "postgresql+asyncpg://demux:demux@localhost:5432/demux_test"
 
-    # --- Gmail connection (backend owns Google OAuth; login is better-auth in the frontend) ---
+    # --- Mail connections (the backend owns the Google and Microsoft OAuth flows; login is
+    # better-auth in the frontend). Each workspace reads one Gmail or Outlook mailbox.
     BACKEND_URL: str = "http://localhost:8000"
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
-    SECRET_KEY: str = ""  # signs the Gmail OAuth state
-    TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for Google tokens at rest
+    # Microsoft Entra app registration (docs/OUTLOOK_SETUP.md). "common" lets both personal
+    # (outlook.com, hotmail.com) and work or school accounts connect.
+    MICROSOFT_CLIENT_ID: str = ""
+    MICROSOFT_CLIENT_SECRET: str = ""
+    MICROSOFT_TENANT: str = "common"
+    SECRET_KEY: str = ""  # signs the OAuth state
+    TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for mail tokens at rest
 
     # --- LLM (any OpenAI-compatible endpoint with tool calling) ---
     LLM_BASE_URL: str = "https://router.huggingface.co/v1"
@@ -85,7 +91,7 @@ class Settings(BaseSettings):
     DATA_INLINE_MAX_CHARS: int = 120_000
     AGENT_DEBUG_TRANSCRIPTS: bool = False
     WORKER_CONCURRENCY: int = 3
-    # Dev only (ENV=dev): the worker reads this fake mailbox JSON instead of Gmail.
+    # Dev only (ENV=dev): workspaces without a mail connection read this fake mailbox JSON.
     DEV_FAKE_MAILBOX: str = ""
 
     # --- Admin (/admin) ---
@@ -137,6 +143,18 @@ class Settings(BaseSettings):
     @property
     def google_redirect_uri(self) -> str:
         return f"{self.BACKEND_URL}/api/v1/auth/google/callback"
+
+    @property
+    def microsoft_redirect_uri(self) -> str:
+        return f"{self.BACKEND_URL}/api/v1/auth/microsoft/callback"
+
+    @property
+    def google_configured(self) -> bool:
+        return bool(self.GOOGLE_CLIENT_ID and self.GOOGLE_CLIENT_SECRET)
+
+    @property
+    def microsoft_configured(self) -> bool:
+        return bool(self.MICROSOFT_CLIENT_ID and self.MICROSOFT_CLIENT_SECRET)
 
 
 settings = Settings()  # type: ignore[call-arg]

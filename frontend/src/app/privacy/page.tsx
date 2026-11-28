@@ -1,7 +1,7 @@
 /**
- * Privacy policy (public). Plain statements of what Demux does with Gmail data; keep it
- * in sync with the code (backend/app/services/admin.py, app/auth/google.py) and have it
- * reviewed before launch.
+ * Privacy policy (public). Plain statements of what Demux does with Gmail and Outlook
+ * data; keep it in sync with the code (backend/app/services/admin.py, app/auth/google.py,
+ * app/auth/microsoft.py) and have it reviewed before launch.
  */
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -13,15 +13,15 @@ const SECTIONS: { title: string; body: string[] }[] = [
   {
     title: "What Demux reads",
     body: [
-      "When you connect Gmail, Demux asks Google for read-only access. It reads the emails that match the workspaces you create, to extract the records you asked for. Demux never sends, deletes or changes an email.",
-      "Your Google tokens are stored encrypted on our servers and are never shown to your browser or to Demux staff.",
+      "Each workspace reads one inbox you connect, Gmail or Outlook. Demux asks Google or Microsoft for read-only access to it. It reads the emails that match that workspace, to extract the records you asked for. Demux never sends, deletes or changes an email.",
+      "Your Google and Microsoft tokens are stored encrypted on our servers, separately for each workspace, and are never shown to your browser or to Demux staff.",
     ],
   },
   {
     title: "How your email is processed",
     body: [
       "Matching emails are sent to an AI model provider to extract records. The results (your workspace's records) are stored in your account. Our logs contain ids, counts and costs, never email content.",
-      "Once a day Demux counts how many emails your inbox received, using message ids only. It does not open those messages.",
+      "Once a day Demux counts how many emails your inboxes received, using message ids only. It does not open those messages.",
     ],
   },
   {
@@ -34,7 +34,7 @@ const SECTIONS: { title: string; body: string[] }[] = [
   {
     title: "Deleting your data",
     body: [
-      "You can disconnect Gmail from your profile at any time; your workspaces then stop updating. Deleting your account deletes your workspaces, records and runs. You can also remove Demux's access at myaccount.google.com/permissions.",
+      "You can disconnect any inbox from your profile at any time; the workspace that reads it then stops updating. Deleting a workspace deletes its inbox connection; deleting your account deletes your workspaces, records and runs. You can also remove Demux's access at myaccount.google.com/permissions (Google) or account.live.com/consent/Manage (Microsoft).",
     ],
   },
 ];

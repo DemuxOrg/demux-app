@@ -46,8 +46,8 @@ reset:  ## stop everything and delete the Postgres data volume
 # Accounts cascade: deleting a user deletes their sessions, password, workspaces and runs.
 PSQL = docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" "$$@"' psql
 
-users:  ## list dev accounts and the Gmail each one is connected to
-	@echo "SELECT email, first_name, last_name, email_verified AS verified, coalesce(gmail_email, '-') AS gmail, created_at::date AS created FROM users ORDER BY created_at;" | $(PSQL)
+users:  ## list dev accounts and the inboxes (Gmail / Outlook) their workspaces read
+	@echo "SELECT u.email, u.first_name, u.last_name, u.email_verified AS verified, coalesce(string_agg(c.provider || ':' || c.email || CASE WHEN c.workspace_id IS NULL THEN ' (next)' ELSE '' END, ', ' ORDER BY c.created_at), '-') AS inboxes, u.created_at::date AS created FROM users u LEFT JOIN mail_connections c ON c.user_id = u.id GROUP BY u.id ORDER BY u.created_at;" | $(PSQL)
 
 delete-user:  ## delete one dev account and all its data: make delete-user email=a@b.com
 	@[ -n "$(email)" ] || (echo 'usage: make delete-user email=a@b.com'; exit 1)
