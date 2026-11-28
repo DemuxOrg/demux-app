@@ -138,9 +138,9 @@ From the board in the launch video: board `#16171A`, column `#1F2024`, card `#2A
 | **white on any sky** | **2.5** | **✗ never put white text on the sky** |
 | status pairs (§3.4) | 5.4–8.8 | ✓ |
 | generated-app palettes (§10.3) | 5.5–14.4 | ✓ |
-| white on the question scrim (§7.15; worst case: over a white page) | 8.7 | ✓ |
-| white on a question option row (white 10% on the scrim) | 6.5 | ✓ |
-| white 70% on the question scrim (helper line) | 5.2 | ✓ |
+| ink on `surface-2` (question option row, §7.15) | 16.2 | ✓ |
+| ink-2 on `tag` (Recommended tag) | 9.0 | ✓ |
+| violet-ink on white (Recommended tag on the selected row) | 8.8 | ✓ |
 
 ---
 
@@ -300,25 +300,25 @@ Vertical list with dividers `line-on-glass`, padding 14px 0:
 4. Source link: mail icon 14px + "Sender · “subject or quote”" 13px `ink-2`. Hover: underline + `violet-ink`. Opens the email (`demux.openSource`).
 
 ### 7.10 Live build
-The build **is** the loading screen: the workspace fills in on screen while Demux reads the emails. When Demux needs something from the user, a question moment (§7.15) asks it, one question at a time, and the build carries on underneath. No progress card, no step counter, no replay.
+The whole build happens in **one card**: from the moment the prompt is sent until the workspace is ready, the user sees the top bar and a single white card on the sky. The card never leaves or jumps: only its text changes, and a progress bar along its top edge fills as the build moves on. When Demux needs something from the user, the question moment (§7.15) takes the card's content, one question at a time, and the build carries on. No scrim, no step counter, no replay.
 
-**Layout:** the top bar (§7.11: name + Building chip), then the **strip**, then the **app panel** (white, radius 26, `shadow-panel`, full width, padding 0 16 16 around it). When the workspace is ready, the strip fades out (200ms) and the panel grows to full bleed (§8.4, 360ms `ease-dmx-out`); the app frame is the same one, never reloaded unless the app itself changed.
+**Layout:** the top bar (§7.11: name + Building chip), then the **build card**, centred in the space under it (safe centring: it scrolls rather than clips on a short screen). Banners (§8.4) sit between the top bar and the card. The app frame boots hidden under the card (`inert`, opacity 0) so it is already rendered when the build ends.
 
-**Strip:** glass (§7.8 glass), radius 20, min-height 52, padding 0 8 0 18, between the top bar and the panel (gap 12). One line of real facts, 14/500 ink, tabular, truncated; under it a 4px bar (radius full, track `track`) filled with the brand gradient and `flow` (the screen's one gradient, principle 4) to threads read ÷ threads found (minimum 4%). On the right: quiet text button **Cancel** (13/500 `ink-3`, `danger` on hover), which asks inline exactly as before ("Stop this build? The workspace is removed and your prompt goes back in the box." · Keep building · Stop build) and on Stop deletes the workspace and opens Create with the prompt in the box.
-- Lines, in order: "Looking through your mail" → "Reading your emails · 48 of 120 threads · 14 invoices found" (the largest record type, named from the data) → "Building the interface" (emails done, app not yet) → "Checking it against your data" (the designer's final check).
-- Once nothing more is needed from the user (questions answered or timed out, look chosen), a second line 13px `ink-3`: "That's everything we need from you. You can close this page; your workspace will be ready here."
-- After a moment timed out: "We went ahead with the recommended answers." 13px `ink-3` for 4 s.
+**Build card:** white, radius 30 (`2xl`), `shadow-float`, width `min(540px, 100%)`, square (min-height = its width; it grows when its content needs more), padding 36 (28 below 640px). Its height eases (360ms `ease-dmx-out`) whenever the content changes size, so swapping between the status and a question never jumps.
+- **Progress bar:** 4px along the card's **top edge**, clipped by the card's radius so it follows the corners like a border. Track `track`; fill the brand gradient with `flow` (the screen's one gradient besides the logo, principle 4), right end rounded. It shows the whole build from 0 to 100%, from real events only: started 3% · understanding the request 15% (by the design agent's steps) · collecting the emails 4% · reading 55% × threads read ÷ threads found · the interface designed 18% · the final check 2% · the last 3% when the workspace is ready. It never goes backwards. Between two updates it creeps slowly towards the next one (never more than 8% ahead of the real progress, never past 95% before the workspace is ready), and every change eases over 900ms `ease-dmx`, so it moves continuously instead of stepping.
+- **Status (no question open):** centred in the card: the logo mark 56px with `breathe`; the phase **title** 22/500 ink (−0.01em, balanced), which fades in with a 6px rise (`rise`) when it changes; under it the **details** 15 `ink-2`, tabular, on a reserved line so the card doesn't move when they appear. Live region (polite).
+  - Title · details, in order: "Looking through your mail" → "Reading your emails" · "48 of 120 threads · 14 invoices found" (the largest record type, named from the data) → "Building the interface" (emails done, app not yet) → "Checking it against your data" (the designer's final check).
+- **Footer**, pinned to the bottom of the card: the note on the left, 13px `ink-3`; on the right a quiet text button **Cancel** (13/500 `ink-3`, `danger` on hover), which asks inline in the card ("Stop this build? The workspace is removed and your prompt goes back in the box." · Keep building · Stop build) and on Stop deletes the workspace and opens Create with the prompt in the box. No footer while a question is open.
+  - Once nothing more is needed from the user (questions answered or timed out, look chosen): "That's everything we need from you. You can close this page; your workspace will be ready here."
+  - After a moment timed out: "We went ahead with the recommended answers." for 4 s.
+- **Ready:** the bar fills to 100% (600ms) and the title becomes "Your workspace is ready"; 700ms later the top bar and the card fade out (300ms) while the app fades in full bleed (§8.4) and the sidebar closes. The app frame is the one that booted under the card, never reloaded unless the app itself changed.
 
-**App panel:**
-- **Before the first record:** centred, the logo mark 56px with `breathe` and the strip's phase line 15/500 `ink-2` under it. No empty table.
-- **From the first record:** the sandboxed app frame (§10.3) with the **preview app** (`DEFAULT_APP`, one searchable list per record type) filling in.
-- **The swap:** when the generated app is saved, it loads in a hidden second frame; once it reports rendered, it crossfades in over 300ms and the preview frame is dropped. One swap per build, never a blank frame. If the final check rewrites the app, it swaps the same way.
-- **Records arrive one by one:** the worker saves in batches, the screen paces them out: one change every 300ms (faster when more than 10 wait, so the screen is never more than ~3 s behind), each new or changed record briefly highlighted (§10.3 `changedClass`). The pacing pauses while a question moment is open and resumes where it stopped. A hidden tab doesn't tick; on return it jumps to the latest data without animation. Opening or reloading the page mid-build shows the current data as it is, never a replay.
+**Under the card (hidden):** the sandboxed app frame (§10.3) with the **preview app** (`DEFAULT_APP`), and the generated app swapping in when it is saved: it loads in a second frame and, once it reports rendered, crossfades in over 300ms (one swap per build, never a blank frame; if the final check rewrites the app it swaps the same way). Records are paced into it one by one (one change every 300ms, faster when more than 10 wait), paused while a question is open; a hidden tab doesn't tick. All of this is invisible until the workspace is ready; it exists so the app appears at once.
 
 **Behaviour**
-- Opening the page mid-build (a reload, another tab, coming back later) shows the build where it is, and reopens the first pending question moment.
+- Opening the page mid-build (a reload, another tab, coming back later) shows the card where the build is (the bar starts at the real progress, no replay), and reopens the first pending question moment.
 - Failure and "can't build" keep the existing failed card (§11).
-- `prefers-reduced-motion`: no `breathe`, `flow`, highlight, crossfade or panel growth; content changes in place.
+- `prefers-reduced-motion`: no `breathe`, `flow`, creep, height easing or fades; the bar and the text change in place, and the app replaces the card at once.
 
 ### 7.11 Top bar (app)
 Padding 18px top, sits on sky (no bar background). Used while a workspace is building or failed; a ready workspace has the floating bar instead (below). Left padding is `var(--dmx-gutter)`: 80px while the sidebar is closed (room for its open button, §7.13), 24px while it is open beside the page; the padding eases with the sidebar (360ms `ease-dmx-out`). Workspace page: workspace name (title-sm) + rename (ghost icon) or status chip on the left; sync status and More (⋯: Rename, Delete) on the right. No Undo and no Chat in the MVP. No sync button: workspaces sync on their own (every few minutes, and the page refreshes when it comes back into view). No workspace details are shown to users. No back button and no avatar: workspaces and the account live in the sidebar. The create and profile pages have no top bar.
@@ -342,29 +342,29 @@ The only navigation in the signed-in app. Notion-like: from 768px it is a column
 - Selection and focus inside the sidebar use violet, as everywhere else. No brand gradient besides the logo.
 
 ### 7.15 Question moment
-When the build needs something from the user, the screen dims and Demux asks **one question at a time**; the live build stays visible, dimmed and paused, underneath. The backend keeps working meanwhile: only the screen waits.
+When the build needs something from the user, Demux asks **one question at a time inside the build card** (§7.10): the status fades out (200ms) and the question takes its place; the progress bar on the card's top edge stays and keeps moving. The backend keeps working meanwhile: only the screen waits.
 
 **Order:** (1) **Look**, unless the prompt already says how the workspace should look (colours, light or dark, a style). (2) Each of the agent's clarifying questions, in its order (most important first). There is no layout moment: the interface designer decides the structure from the request and the answers. Moments that arrive while one is open wait their turn.
 
 **Sequence**
-1. The scrim fades in to `rgba(12,26,46,.78)` over 250ms (`dim`).
+1. The card's status fades out (200ms); the card stays.
 2. The logo mark (56px) appears (`speak`).
 3. The question types itself out (`type`); any click or key finishes it at once.
 4. The options fade in (150ms).
-5. On answer: it is sent at once (one answer per request); the content fades out (200ms) and the next moment starts 300ms later, the scrim staying. After the last one the scrim fades out and the records resume.
+5. On answer: it is sent at once (one answer per request); the content fades out (200ms) and the next moment starts 300ms later, in the same card. After the last one the status fades back in and the records resume.
 
 **Look:** "How should your workspace look?" Options, not palettes (Demux's palettes are never used for generated apps): **Let Demux decide** (Recommended), **Light and calm**, **Dark and focused**, **Bold and colourful**, and **Other…** to describe it ("navy and gold, with serif headings"). The answer goes to the interface designer as the look to follow. A prompt that already names a look (a colour about the look, "dark mode", "a minimal theme") gets no look moment: the designer follows the prompt.
 
-**Visual design:** no card, no close button, no title bar. The logo and the question sit directly on the dimmed screen, centred, max-width 600: question white 24/500 (19px below 640px), options 16px under it.
-- Option rows: min-height 44, radius 12, background `rgba(255,255,255,.10)`, 1px `rgba(255,255,255,.18)`, white 15/500 text, a 18px radio. Selected: white background, ink text. The recommended option is preselected and tagged "Recommended" (tag: `rgba(255,255,255,.16)`, white 12px; on the selected white row: `tag` / `ink-2`). "Other…" opens a text input (white, radius 12, 44px, ink text).
+**Visual design:** inside the build card, on white; no close button, no title bar, left-aligned. Logo mark, then the question ink 24/500 (19px below 640px), options 20px under it.
+- Option rows: min-height 44, radius 12, background `surface-2`, 1px `line`, ink 15/500 text, a 18px radio (violet). Hover: `violet-line` border. Selected: `violet-soft` background, `violet-line` border, `violet-ink` text. The recommended option is preselected and tagged "Recommended" (tag: `tag` / `ink-2` 12px; on the selected row: white / `violet-ink`). "Other…" opens a text input (white, 1px `line`, radius 12, 44px, ink text, violet focus ring).
 - One violet **Continue →** (§7.1), right-aligned under the options.
-- Under it, 13px white at 70%: "If you don't answer, Demux goes with the recommended option."
-- Contrast: §3.6 (white 8.7, rows 6.5, helper 5.2, in the worst case).
+- Under it, 13px `ink-3`: "If you don't answer, Demux goes with the recommended option."
+- Contrast: §3.6 (ink on `surface-2` 16.2, `violet-ink` on `violet-soft` 7.4, `ink-3` on white 5.4).
 
 **Behaviour**
-- If the build stops waiting (the question timed out), the moment closes on its own and the strip says "We went ahead with the recommended answers." for 4 s.
+- If the build stops waiting (the question timed out), the moment closes on its own and the card's footer says "We went ahead with the recommended answers." for 4 s.
 - A reload mid-build reopens the first pending moment.
-- **Accessibility:** `role="dialog"`, `aria-modal="true"`, labelled by the full question text (the typing is `aria-hidden`). Focus goes to the preselected option and stays in the dialog. Keys 1–5 pick an option, Enter continues, Esc continues with the current selection.
+- **Accessibility:** `role="dialog"` (not modal: the page around the card stays usable), labelled by the full question text (the typing is `aria-hidden`). Focus goes to the preselected option and Tab cycles inside the question. Keys 1–5 pick an option, Enter continues, Esc continues with the current selection.
 - `prefers-reduced-motion`: no typing, no `speak`, no fades: everything appears at once.
 
 ### 7.14 Admin pages (internal, `/admin`)
@@ -402,7 +402,7 @@ Every signed-in page (`/workspaces…`, `/profile`) lives inside one shell: the 
 0. **Workspaces** (`/workspaces`, where sign-in lands; the sidebar lockup opens it): with no workspace yet it opens **Create**. Otherwise a centered column (max 760, top padding like Create): title-lg "Your workspaces" (`reveal-text`) and "Open one to see it." 16 `ink-on-sky`, then one workspace card per row (§7.8), gap 10. Each card is a link: name 16/600 truncated, meta 13 `ink-2` with the sidebar's dot ("Synced 3 min ago · 14 invoices", "Building", "Failed"), the prompt on one line 14 `ink-3` (truncated, full text in `title`), and a chevron right that nudges on hover. The workspace opened last in this browser carries a "Last opened" tag (§7.7) after its name. While a slot is free, an empty slot (§7.8) under the cards links to Create: `plus` 16px + "Create workspace". This page loads only the list (names, statuses, counts): a workspace's app and data load once it is opened, and pointing at or focusing a card starts loading the app frame so it opens faster. Opening `/workspaces` never jumps into a workspace on its own.
 1. **Create, connect** (`/workspaces/new` while no inbox waits for the next workspace): every workspace reads its own inbox, Gmail or Outlook, so each new workspace starts here. Centered white card (max 520, radius 30, `shadow-float`): breathing mark 56px, title-lg "Connect an inbox", one sentence ("This workspace reads one inbox, Gmail or Outlook. It can be a different account from the one you signed in with, and from your other workspace's."), then one **provider button** per provider the server can connect, stacked full width, gap 10: "Continue with Google" / "Continue with Microsoft". A provider button is a 48px white pill (`surface`, 1px `line`, ink 16/500, hover `surface-2`), the provider mark 18px on the left (§10.4) and a trailing arrow that nudges. Two equal choices, so neither is violet: this screen has no primary. Then the trust line. The provider's errors show in the card, naming the provider ("Outlook wasn't connected: …"). Reached from the prompt step ("Use another inbox"), it also offers a quiet "Back" under the buttons.
 2. **Create, prompt** (`/workspaces/new` once an inbox waits for the next workspace): centered, top third: title-xl "Hello, [first name]" (the first name from sign-up or the profile page; just "Hello" for older accounts without one), then "What do you want to track?" 22/500 `ink-on-sky`, the prompt card (max 760; after a cancelled build it opens with that build's prompt in it), then the **inbox line** 13 `ink-on-sky`: provider mark 14px, "Reading [address]" and a text button "Use another inbox" (underlined on hover) that opens the connect card. In dev with the sample mailbox and no inbox: "Reading the sample mailbox" + "Connect an inbox". Then the read-only line with a lock icon. With both workspaces used, the prompt is disabled and a limit notice replaces the read-only line: a white card (max 760, radius 20, `shadow-panel`, padding 16/20) with "Workspace limit reached" 15/600 ink and "You can have 2 workspaces. Delete one to create a new one." 14 `ink-2`. Build opens the new workspace in the same area.
-3. **Workspace, building** (`/workspaces/[id]`, status `building`; the URL reads `/workspaces/<name>-<short_id>`, e.g. `/workspaces/job-applications-k3x9p2ab`, and follows renames): the live build (§7.10): top bar, strip, and the app panel filling in; question moments (§7.15) over it when Demux needs an answer.
+3. **Workspace, building** (`/workspaces/[id]`, status `building`; the URL reads `/workspaces/<name>-<short_id>`, e.g. `/workspaces/job-applications-k3x9p2ab`, and follows renames): the live build (§7.10): top bar and the build card, its top edge filling with the build's progress; question moments (§7.15) inside the card when Demux needs an answer.
 4. **Result** (`/workspaces/[id]`, status `ready`): the app **full bleed**: the sandboxed iframe fills the page beside the sidebar, edge to edge, no padding, no radius, no sky around it, so the app's own colours never sit inside Demux's blue. Demux's controls float over it: the sidebar's open button (top left, §7.13) and the floating bar (top right, §7.11). The chat side panel is removed for the MVP (`ChatPanel` and `SidePanel` are kept for when it returns).
    - Display error banner (floating under the bar, top): bg `#FDECEA`, text `#A8321F`, "This workspace hit a display error", violet "Fix it" button.
    - Reconnect banner (floating under the bar, also on building and failed workspaces): glass card, ink text, primary button. It names the workspace's own provider: "Outlook needs reconnecting. Reconnect to keep this workspace updated." + "Reconnect Outlook" while the provider rejects the tokens; "Outlook is disconnected. Reconnect to keep this workspace updated." after the user disconnected it. The button goes through the provider and back to the workspace; it must be the same account, else the banner says "This workspace reads [address]. Sign in with that account to reconnect it."
@@ -426,9 +426,11 @@ entering the screen.
 |---|---|---|
 | `spin` | rotate 360°, 0.9s linear infinite | Active step spinner, button loading |
 | `pulse` | opacity 1 → .35 → 1, 1.6s ease-in-out | Building dot |
-| `breathe` | scale 1 → 1.045 → 1, 2.4s ease-in-out | Logo on the build card |
-| `flow` | background-position 0 → 200px, 1.8s linear | A gradient that moves while Demux works (`background-size: 200px 100%`; the 200px tile runs violet → magenta → coral → magenta → violet so it loops without a seam). No current use |
-| `dim` | scrim opacity 0 → 1 (`rgba(12,26,46,.78)`), 250ms `ease-dmx`; out 250ms | Question moment (§7.15) |
+| `breathe` | scale 1 → 1.045 → 1, 2.4s ease-in-out | Logo on the build card (§7.10) |
+| `flow` | background-position 0 → 200px, 1.8s linear | A gradient that moves while Demux works (`background-size: 200px 100%`; the 200px tile runs violet → magenta → coral → magenta → violet so it loops without a seam). The build card's progress bar (§7.10) |
+| Build bar | width eases 900ms `ease-dmx` on every change; between updates it creeps (3% of the gap to its limit per second); to 100% in 600ms `ease-dmx-out` | The build card's top edge (§7.10) |
+| Card height | height eases 360ms `ease-dmx-out` to its content (never under square) | The build card, when the status and a question swap (§7.10, §7.15) |
+| Build exit | the top bar and the card fade out 300ms `ease-dmx` while the app fades in | The end of a build (§7.10) |
 | `speak` | fade + scale .92 → 1, 220ms `ease-dmx-out`, no bounce | The logo mark appearing in a question moment |
 | `type` | the question's characters appear ~18ms apart, at most 1.2s in total; a click or key completes it | Question moment text |
 | Record arrives | new: fade + 4px rise, 240ms `ease-dmx-out`, then the Record update highlight; changed: the highlight only (§10.3 `changedClass`) | Records during a build and later syncs |
@@ -686,7 +688,7 @@ Inline stroke SVG or `lucide-react`. Stroke 2px (2.2–2.4 on filled buttons), r
 | Trust line | Read-only. Demux never sends or changes an email. |
 | Workspace list | Workspaces · 1 of 2 · Your workspaces · Open one to see it. · Last opened · Create workspace |
 | Limit reached | Workspace limit reached · You can have 2 workspaces. Delete one to create a new one. (sidebar: You're using both workspaces. Delete one to build another.) |
-| Live build strip | Looking through your mail · Reading your emails · 48 of 120 threads · 14 invoices found · Building the interface · Checking it against your data · Cancel |
+| Build card | Looking through your mail · Reading your emails · 48 of 120 threads · 14 invoices found · Building the interface · Checking it against your data · Your workspace is ready · Cancel |
 | Question moment | How should your workspace look? · Let Demux decide · Light and calm · Dark and focused · Bold and colourful · Other… · Recommended · Continue · If you don't answer, Demux goes with the recommended option. |
 | Cancel a build | Stop this build? The workspace is removed and your prompt goes back in the box. · Keep building · Stop build |
 | Slow load | This is taking longer than usual. · Reload |

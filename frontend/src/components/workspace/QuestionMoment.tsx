@@ -1,52 +1,38 @@
 "use client";
 
 /**
- * Question moments (theme.md §7.15): when the build needs an answer, the screen dims and
- * Demux asks one question at a time; the live build stays visible underneath.
+ * Question moments (theme.md §7.15): when the build needs an answer, Demux asks one
+ * question at a time inside the build card (`BuildCard`, §7.10).
  *
  * `moments` is the queue still waiting (the look, then each clarifying question, in
  * order). The first one shows; `onAnswer` sends it (one answer per request) and the
- * parent drops it from the queue. Between two moments the scrim stays: the content fades
- * out (200 ms), and the next starts 300 ms later. After the last, the scrim fades out.
+ * parent drops it from the queue. Between two moments the content fades out (200 ms) and
+ * the next starts 300 ms later, in the same card. Once the last one has faded out,
+ * `onIdle` hands the card back to the build's status.
  *
  * Loaded with next/dynamic: a clear prompt never downloads it.
  */
 import { ArrowRight } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LogoMark } from "@/components/brand/Logo";
 import { Button } from "@/components/ui/Button";
 import type { Moment } from "@/components/build/model";
+import { useReducedMotion } from "@/lib/useReducedMotion";
 
 const TYPE_MS = 18;
 const TYPE_MAX_MS = 1200;
 const OUT_MS = 200;
 const GAP_MS = 300;
 
-const REDUCED = "(prefers-reduced-motion: reduce)";
-function useReducedMotion(): boolean {
-  return useSyncExternalStore(
-    (cb) => {
-      const q = window.matchMedia(REDUCED);
-      q.addEventListener("change", cb);
-      return () => q.removeEventListener("change", cb);
-    },
-    () => window.matchMedia(REDUCED).matches,
-    () => false,
-  );
-}
-
 export default function QuestionMoments({
   moments,
   onAnswer,
+  onIdle,
 }: {
   moments: Moment[];
   onAnswer: (moment: Moment, value: string) => Promise<void>;
+  /** Nothing on screen and nothing waiting: the card goes back to the status. */
+  onIdle: () => void;
 }) {
   const reduced = useReducedMotion();
   // The moment on screen; it stays while it fades out, then the gap, then the next.
@@ -86,22 +72,20 @@ export default function QuestionMoments({
     [onAnswer],
   );
 
-  if (!shown && !next) return null;
+  const done = !shown && !next;
+  useEffect(() => {
+    if (done) onIdle();
+  }, [done, onIdle]);
+
+  if (!shown) return null;
   return (
-    <div
-      className="fixed inset-0 z-50 grid animate-dmx-dim place-items-center overflow-y-auto bg-[rgb(12_26_46/0.78)] px-4 py-10"
-      // Clicks on the scrim do nothing: the question needs an answer (or Esc).
-    >
-      {shown && (
-        <MomentContent
-          key={shown.key}
-          moment={shown}
-          leaving={leaving}
-          reduced={reduced}
-          onAnswer={answer}
-        />
-      )}
-    </div>
+    <MomentContent
+      key={shown.key}
+      moment={shown}
+      leaving={leaving}
+      reduced={reduced}
+      onAnswer={answer}
+    />
   );
 }
 
@@ -202,12 +186,12 @@ function MomentContent({
     <div
       ref={box}
       role="dialog"
-      aria-modal="true"
       aria-labelledby={labelId}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       onPointerDown={() => typing && setTyped(moment.question.length)}
-      className={`w-full max-w-[600px] outline-none transition-opacity duration-200 ${leaving ? "opacity-0" : ""}`}
+      // The container takes focus only to catch keys: no ring (the options have theirs).
+      className={`w-full outline-none transition-opacity duration-200 focus-visible:shadow-none ${leaving ? "opacity-0" : ""}`}
     >
       <LogoMark size={56} className="animate-dmx-speak" />
       <h2 id={labelId} className="sr-only">
@@ -215,7 +199,7 @@ function MomentContent({
       </h2>
       <p
         aria-hidden
-        className="mt-6 min-h-[1.3em] text-[19px] leading-[1.3] font-medium tracking-[-0.01em] text-white sm:text-2xl"
+        className="mt-6 min-h-[1.3em] text-[19px] leading-[1.3] font-medium tracking-[-0.01em] text-ink sm:text-2xl"
       >
         {moment.question.slice(0, typed)}
       </p>
@@ -229,10 +213,10 @@ function MomentContent({
               return (
                 <label
                   key={i}
-                  className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-sm border px-3.5 py-2 text-[15px] font-medium transition-colors duration-150 has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-white/40 ${
+                  className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-sm border px-3.5 py-2 text-[15px] font-medium transition-colors duration-150 has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-violet/25 ${
                     selected
-                      ? "border-white bg-white text-ink"
-                      : "border-white/[.18] bg-white/10 text-white hover:bg-white/[.16]"
+                      ? "border-violet-line bg-violet-soft text-violet-ink"
+                      : "border-line bg-surface-2 text-ink hover:border-violet-line"
                   }`}
                 >
                   <input
@@ -248,8 +232,8 @@ function MomentContent({
                     <span
                       className={`rounded-tag px-[7px] py-[3px] text-xs font-normal ${
                         selected
-                          ? "bg-tag text-ink-2"
-                          : "bg-white/[.16] text-white"
+                          ? "bg-white text-violet-ink"
+                          : "bg-tag text-ink-2"
                       }`}
                     >
                       Recommended
@@ -270,7 +254,7 @@ function MomentContent({
                     ? "Describe it, e.g. navy and gold, serif headings"
                     : "Type your answer"
                 }
-                className="h-11 rounded-sm bg-white px-3.5 text-[15px] text-ink caret-violet outline-none placeholder:text-ink-3 focus:ring-[3px] focus:ring-white/40"
+                className="h-11 rounded-sm border border-line bg-surface px-3.5 text-[15px] text-ink caret-violet outline-none placeholder:text-ink-3 focus:border-violet-line focus:ring-[3px] focus:ring-violet/25"
               />
             )}
           </fieldset>
@@ -280,7 +264,7 @@ function MomentContent({
               <ArrowRight size={18} aria-hidden className="dmx-nudge" />
             </Button>
           </div>
-          <p className="mt-3 text-right text-[13px] text-white/70">
+          <p className="mt-3 text-right text-[13px] text-ink-3">
             If you don&apos;t answer, Demux goes with the recommended option.
           </p>
         </div>
