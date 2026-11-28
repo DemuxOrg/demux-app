@@ -8,6 +8,7 @@ Deleting a user cascades to their workspaces.
 """
 
 import enum
+import secrets
 import uuid
 from datetime import datetime
 from typing import Any
@@ -17,6 +18,15 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, IdMixin, TimestampMixin
+
+SHORT_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+SHORT_ID_LENGTH = 8
+
+
+def new_short_id() -> str:
+    """The workspace's id in its URL (`/workspaces/<name>-<short_id>`): 8 random
+    lowercase letters and digits, unique across all workspaces."""
+    return "".join(secrets.choice(SHORT_ID_ALPHABET) for _ in range(SHORT_ID_LENGTH))
 
 
 def provisional_name(prompt: str) -> str:
@@ -37,6 +47,8 @@ class Workspace(IdMixin, TimestampMixin, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
+    # In the URL instead of the UUID; the name before it is cosmetic (frontend).
+    short_id: Mapped[str] = mapped_column(Text, unique=True, nullable=False, default=new_short_id)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     config: Mapped[dict[str, Any]] = mapped_column(

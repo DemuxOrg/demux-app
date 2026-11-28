@@ -10,7 +10,7 @@
  * - Only an email with access can create an account (a subscription, free access or an
  *   admin; lib/access.ts). A refused email gets a link to start a trial on the landing page.
  *   `/login?mode=sign-up` opens on Create your account (linked from the landing page).
- * The sign-in email can differ from the Gmail connected later.
+ * The sign-in email can differ from the inboxes (Gmail or Outlook) connected later.
  */
 import { ArrowRight, Eye, EyeOff, Lock } from "lucide-react";
 import { startTransition, useEffect, useState } from "react";
@@ -212,7 +212,7 @@ export function AuthFlow() {
                     />
                     <p className="text-base text-ink-2">
                       {signUp
-                        ? "Use the email you subscribed or were invited with. It doesn't have to be the Gmail you'll connect."
+                        ? "Use the email you subscribed or were invited with. It doesn't have to be the inbox you'll connect."
                         : "Welcome back. Use the email and password you signed up with."}
                     </p>
                   </div>

@@ -48,8 +48,8 @@ ALLOWED_FIELDS = {
     "date", "key", "p50_usd", "p95_usd", "finished", "failed",
     # users
     "id", "email", "name", "created_at", "last_active_at", "emails_processed",
-    "emails_received_per_day", "cost_7d", "cost_30d", "cost_total", "gmail_connected",
-    "needs_reconnect", "user", "mailbox_daily", "count",
+    "emails_received_per_day", "cost_7d", "cost_30d", "cost_total", "mail_connected",
+    "needs_reconnect", "mail_providers", "user", "mailbox_daily", "count",
     # workspaces and runs
     "user_id", "prompt", "status", "last_synced_at", "record_count", "emails_per_day", "runs",
     "kind", "duration_s", "error_code", "run_id", "text", "workspace", "owner_email",
@@ -62,6 +62,17 @@ ALLOWED_FIELDS = {
     "access", "grants", "customers", "stripe_configured", "webhook_configured", "note",
     "expires_at", "revoked_at", "granted_by", "has_account", "stripe_customer_id",
     "trial_ends_at", "active", "updated_at", "synced",
+    # evals: scores, statuses, versions, costs, and text from the committed synthetic
+    # fixtures in backend/eval/agent/scenarios (labels, check specs and details, the
+    # agent's questions on fixture mail), never a user's inbox
+    "scenarios", "steps", "vague", "scenario_ids", "repeats", "progress_done",
+    "progress_total", "commit", "branch", "agent_hash", "suite_hash", "build_model",
+    "sync_model", "score", "spread", "parts", "retrieval", "coverage", "correctness",
+    "clarification", "guardrails", "label", "value", "target", "op", "met", "started_at",
+    "repeat", "asks", "ask", "in_data", "in_app", "detail", "step", "passed", "expected",
+    "recall", "recalled", "total", "cited_threads", "cited_relevant", "groups",
+    "thread_ids", "clarify", "asked", "on_topic", "questions", "question", "options",
+    "answer", "latency_s", "app_renders", "checks",
 }  # fmt: skip
 
 # Never allowed, whatever the schema says.
@@ -86,6 +97,7 @@ def admin_paths() -> list[tuple[str, str]]:
         if path.startswith("/api/v1/admin"):
             concrete = path.replace("{user_id}", str(uuid.uuid4()))
             concrete = concrete.replace("{workspace_id}", str(uuid.uuid4()))
+            concrete = concrete.replace("{eval_id}", str(uuid.uuid4()))
             concrete = concrete.replace("{grant_id}", str(uuid.uuid4()))
             out += [(method.upper(), concrete) for method in ops]
     return out

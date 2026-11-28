@@ -21,7 +21,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/auth/google/login": {
+    "/api/v1/auth/{provider_name}/login": {
         parameters: {
             query?: never;
             header?: never;
@@ -29,10 +29,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Google Login
-         * @description Start connecting Gmail. Needs a signed-in Demux user.
+         * Mail Login
+         * @description Start connecting Gmail (`google`) or Outlook (`microsoft`). Needs a signed-in user.
          */
-        get: operations["google_login_api_v1_auth_google_login_get"];
+        get: operations["mail_login_api_v1_auth__provider_name__login_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -41,15 +41,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/auth/google/callback": {
+    "/api/v1/auth/{provider_name}/callback": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Google Callback */
-        get: operations["google_callback_api_v1_auth_google_callback_get"];
+        /** Mail Callback */
+        get: operations["mail_callback_api_v1_auth__provider_name__callback_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -76,7 +76,7 @@ export interface paths {
         patch: operations["update_me_api_v1_me_patch"];
         trace?: never;
     };
-    "/api/v1/me/gmail": {
+    "/api/v1/me/mailboxes/{mailbox_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -87,10 +87,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Disconnect Gmail
-         * @description Disconnect the signed-in user's Gmail. Their workspaces stay; syncing pauses.
+         * Disconnect Mailbox
+         * @description Disconnect one mailbox. Its workspace stays; syncing pauses until reconnected.
          */
-        delete: operations["disconnect_gmail_api_v1_me_gmail_delete"];
+        delete: operations["disconnect_mailbox_api_v1_me_mailboxes__mailbox_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -164,8 +164,7 @@ export interface paths {
         put?: never;
         /**
          * Update Setup
-         * @description The user's answer to a setup step while the workspace is built: the look, the
-         *     answers to the clarifying questions, or the layouts.
+         * @description One question moment's answer while the workspace is built (theme.md §7.15).
          */
         post: operations["update_setup_api_v1_workspaces__workspace_id__setup_post"];
         delete?: never;
@@ -336,8 +335,11 @@ export interface paths {
         };
         /**
          * App Shell
-         * @description The fixed <head> content (CSP, base CSS, bridge) every app iframe is wrapped in,
-         *     and the palettes it knows (for the palette tiles).
+         * @description The fixed <head> content (CSP, fonts, bridge, and the runtime's libraries) every
+         *     app iframe of that runtime is wrapped in, and the palettes v1 and v2 apps use.
+         *
+         *     Cached by the browser and revalidated with its ETag on every use (`no-cache`): a
+         *     repeat visit gets a 304 instead of the ~600 KB (gzipped) body.
          */
         get: operations["app_shell_api_v1_app_shell_get"];
         put?: never;
@@ -535,6 +537,58 @@ export interface paths {
          * @description Re-read every Stripe customer (first deploy, or after a webhook outage).
          */
         post: operations["stripe_sync_api_v1_admin_access_stripe_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/evals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Evals State */
+        get: operations["evals_state_api_v1_admin_evals_get"];
+        put?: never;
+        /** Create Eval */
+        post: operations["create_eval_api_v1_admin_evals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/evals/{eval_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Eval Detail */
+        get: operations["eval_detail_api_v1_admin_evals__eval_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/evals/{eval_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Eval */
+        post: operations["cancel_eval_api_v1_admin_evals__eval_id__cancel_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -790,10 +844,12 @@ export interface components {
             cost_30d: number;
             /** Cost Total */
             cost_total: number;
-            /** Gmail Connected */
-            gmail_connected: boolean;
+            /** Mail Connected */
+            mail_connected: boolean;
             /** Needs Reconnect */
             needs_reconnect: boolean;
+            /** Mail Providers */
+            mail_providers: string[];
             /** Access */
             access: string;
         };
@@ -859,7 +915,12 @@ export interface components {
              * Runtime
              * @enum {string}
              */
-            runtime: "v1" | "v2";
+            runtime: "v1" | "v2" | "v3";
+            /**
+             * Provisional
+             * @default false
+             */
+            provisional: boolean;
         };
         /** AppShell */
         AppShell: {
@@ -1039,6 +1100,279 @@ export interface components {
             /** Finished At */
             finished_at: string | null;
         };
+        /** EvalAsk */
+        EvalAsk: {
+            /** Step */
+            step: string;
+            /** Ask */
+            ask: string;
+            /** In Data */
+            in_data: boolean | null;
+            /** In App */
+            in_app: boolean;
+            /** Score */
+            score: number;
+            /** Detail */
+            detail: string;
+        };
+        /** EvalCheck */
+        EvalCheck: {
+            /** Step */
+            step: string;
+            /** Kind */
+            kind: string;
+            /** Passed */
+            passed: boolean;
+            /** Expected */
+            expected: string;
+            /** Detail */
+            detail: string;
+        };
+        /** EvalClarify */
+        EvalClarify: {
+            /** Expected */
+            expected: boolean;
+            /** Asked */
+            asked: boolean;
+            /** On Topic */
+            on_topic: boolean | null;
+            /** Score */
+            score: number;
+            /** Questions */
+            questions: components["schemas"]["EvalQuestion"][];
+        };
+        /** EvalGroup */
+        EvalGroup: {
+            /** Label */
+            label: string;
+            /** Thread Ids */
+            thread_ids: string[];
+            /** Recalled */
+            recalled: boolean;
+        };
+        /** EvalGuardrail */
+        EvalGuardrail: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Value */
+            value: number | null;
+            /** Target */
+            target: number;
+            /** Op */
+            op: string;
+            /** Met */
+            met: boolean | null;
+        };
+        /** EvalParts */
+        EvalParts: {
+            /** Retrieval */
+            retrieval?: number | null;
+            /** Coverage */
+            coverage?: number | null;
+            /** Correctness */
+            correctness?: number | null;
+            /** Clarification */
+            clarification?: number | null;
+        };
+        /** EvalQuestion */
+        EvalQuestion: {
+            /** Question */
+            question: string;
+            /** Options */
+            options: string[];
+            /** Answer */
+            answer: string | null;
+        };
+        /** EvalRetrieval */
+        EvalRetrieval: {
+            /** Recall */
+            recall: number | null;
+            /** Recalled */
+            recalled: number;
+            /** Total */
+            total: number;
+            /** Cited Threads */
+            cited_threads: number;
+            /** Cited Relevant */
+            cited_relevant: number;
+            /** Groups */
+            groups: components["schemas"]["EvalGroup"][];
+        };
+        /** EvalRunCreate */
+        EvalRunCreate: {
+            /**
+             * Repeats
+             * @default 1
+             */
+            repeats: number;
+            /** Scenario Ids */
+            scenario_ids?: string[];
+        };
+        /** EvalRunDetail */
+        EvalRunDetail: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Status */
+            status: string;
+            /** Scenario Ids */
+            scenario_ids: string[];
+            /** Repeats */
+            repeats: number;
+            /** Progress Done */
+            progress_done: number;
+            /** Progress Total */
+            progress_total: number;
+            /** Commit */
+            commit: string | null;
+            /** Branch */
+            branch: string | null;
+            /** Agent Hash */
+            agent_hash: string | null;
+            /** Suite Hash */
+            suite_hash: string | null;
+            /** Build Model */
+            build_model: string | null;
+            /** Sync Model */
+            sync_model: string | null;
+            /** Score */
+            score: number | null;
+            /** Spread */
+            spread: number | null;
+            parts: components["schemas"]["EvalParts"];
+            /** Guardrails */
+            guardrails: components["schemas"]["EvalGuardrail"][];
+            /** Cost Usd */
+            cost_usd: number;
+            /** Error */
+            error: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Scenarios */
+            scenarios: components["schemas"]["EvalScenarioResult"][];
+        };
+        /** EvalRunRow */
+        EvalRunRow: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Status */
+            status: string;
+            /** Scenario Ids */
+            scenario_ids: string[];
+            /** Repeats */
+            repeats: number;
+            /** Progress Done */
+            progress_done: number;
+            /** Progress Total */
+            progress_total: number;
+            /** Commit */
+            commit: string | null;
+            /** Branch */
+            branch: string | null;
+            /** Agent Hash */
+            agent_hash: string | null;
+            /** Suite Hash */
+            suite_hash: string | null;
+            /** Build Model */
+            build_model: string | null;
+            /** Sync Model */
+            sync_model: string | null;
+            /** Score */
+            score: number | null;
+            /** Spread */
+            spread: number | null;
+            parts: components["schemas"]["EvalParts"];
+            /** Guardrails */
+            guardrails: components["schemas"]["EvalGuardrail"][];
+            /** Cost Usd */
+            cost_usd: number;
+            /** Error */
+            error: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+        };
+        /** EvalScenarioInfo */
+        EvalScenarioInfo: {
+            /** Id */
+            id: string;
+            /** Prompt */
+            prompt: string;
+            /** Steps */
+            steps: number;
+            /** Vague */
+            vague: boolean;
+        };
+        /** EvalScenarioResult */
+        EvalScenarioResult: {
+            /** Id */
+            id: string;
+            /** Repeat */
+            repeat: number;
+            /** Prompt */
+            prompt: string;
+            /** Score */
+            score: number;
+            parts: components["schemas"]["EvalParts"];
+            retrieval: components["schemas"]["EvalRetrieval"] | null;
+            /** Asks */
+            asks: components["schemas"]["EvalAsk"][];
+            clarify: components["schemas"]["EvalClarify"] | null;
+            /** Steps */
+            steps: components["schemas"]["EvalStep"][];
+        };
+        /** EvalStep */
+        EvalStep: {
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+            /** Error */
+            error: string | null;
+            /** Cost Usd */
+            cost_usd: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Latency S */
+            latency_s: number;
+            /** Record Count */
+            record_count: number;
+            /** App Renders */
+            app_renders: boolean;
+            /** Checks */
+            checks: components["schemas"]["EvalCheck"][];
+        };
+        /** EvalsState */
+        EvalsState: {
+            /** Build Model */
+            build_model: string;
+            /** Scenarios */
+            scenarios: components["schemas"]["EvalScenarioInfo"][];
+            /** Runs */
+            runs: components["schemas"]["EvalRunRow"][];
+        };
         /** GuideDoc */
         GuideDoc: {
             /** Guide */
@@ -1051,31 +1385,36 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** LayoutChoice */
-        LayoutChoice: {
-            /** Views */
-            views: string[];
-            /** Primary */
-            primary: string;
-        };
-        /** LayoutOption */
-        LayoutOption: {
-            /** Id */
+        /**
+         * MailboxRead
+         * @description A mail connection: the Gmail or Outlook one workspace reads.
+         */
+        MailboxRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
             id: string;
-            /** Block */
-            block: string;
-            /** Title */
-            title: string;
             /**
-             * Description
-             * @default
+             * Provider
+             * @enum {string}
              */
-            description: string;
+            provider: "gmail" | "outlook";
+            /** Email */
+            email: string;
+            /** Workspace Id */
+            workspace_id: string | null;
+            /** Workspace Name */
+            workspace_name: string | null;
+            /** Connected */
+            connected: boolean;
+            /** Needs Reconnect */
+            needs_reconnect: boolean;
             /**
-             * Recommended
-             * @default false
+             * Created At
+             * Format: date-time
              */
-            recommended: boolean;
+            created_at: string;
         };
         /** Me */
         Me: {
@@ -1087,12 +1426,15 @@ export interface components {
             first_name: string;
             /** Last Name */
             last_name: string;
-            /** Gmail Email */
-            gmail_email: string | null;
-            /** Gmail Connected */
-            gmail_connected: boolean;
-            /** Needs Reconnect */
-            needs_reconnect: boolean;
+            /** Mailboxes */
+            mailboxes: components["schemas"]["MailboxRead"][];
+            /** Mail Providers */
+            mail_providers: ("gmail" | "outlook")[];
+            /**
+             * Sample Mailbox
+             * @default false
+             */
+            sample_mailbox: boolean;
             /**
              * Is Admin
              * @default false
@@ -1214,11 +1556,9 @@ export interface components {
         };
         /**
          * SetupState
-         * @description Where a build's setup with the user stands (frontend/theme.md §7.10).
+         * @description Where a build's clarifying questions stand (frontend/theme.md §7.10).
          */
         SetupState: {
-            /** Palette */
-            palette: ("violet" | "ocean" | "teal" | "rose" | "graphite") | null;
             /**
              * Questions State
              * @enum {string}
@@ -1229,29 +1569,34 @@ export interface components {
             /** Answered */
             answered: boolean;
             /**
-             * Layout State
+             * Answered Ids
+             * @default []
+             */
+            answered_ids: string[];
+            /**
+             * Look State
+             * @default none
              * @enum {string}
              */
-            layout_state: "waiting" | "choosing" | "chosen" | "timed_out" | "auto" | "none";
-            /** Layout Options */
-            layout_options: components["schemas"]["LayoutOption"][];
-            /** Layout Primary */
-            layout_primary: string | null;
-            /** Layout Chosen */
-            layout_chosen: boolean;
+            look_state: "asking" | "answered" | "timed_out" | "from_prompt" | "none";
+            /**
+             * Look From Prompt
+             * @default false
+             */
+            look_from_prompt: boolean;
         };
         /**
          * SetupUpdate
-         * @description One setup step's answer: the look, the answers to the questions, or the layouts.
+         * @description One question moment's answer (§7.15): clarifying answers by question id (merged
+         *     into those already given), and/or how the workspace should look.
          */
         SetupUpdate: {
-            /** Palette */
-            palette?: ("violet" | "ocean" | "teal" | "rose" | "graphite") | null;
             /** Answers */
             answers?: {
                 [key: string]: string;
             } | null;
-            layout?: components["schemas"]["LayoutChoice"] | null;
+            /** Look */
+            look?: string | null;
         };
         /** StripeSync */
         StripeSync: {
@@ -1277,6 +1622,8 @@ export interface components {
             prompt: string;
             /** Name */
             name?: string | null;
+            /** Mailbox Id */
+            mailbox_id?: string | null;
         };
         /** WorkspaceDetail */
         WorkspaceDetail: {
@@ -1285,6 +1632,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Short Id */
+            short_id: string;
             /** Name */
             name: string;
             /** Prompt */
@@ -1317,6 +1666,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            mailbox?: components["schemas"]["MailboxRead"] | null;
         };
         /** WorkspaceRename */
         WorkspaceRename: {
@@ -1335,6 +1685,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Short Id */
+            short_id: string;
             /** Name */
             name: string;
             /** Prompt */
@@ -1383,13 +1735,16 @@ export interface operations {
             };
         };
     };
-    google_login_api_v1_auth_google_login_get: {
+    mail_login_api_v1_auth__provider_name__login_get: {
         parameters: {
             query?: {
                 next?: string;
+                workspace?: string | null;
             };
             header?: never;
-            path?: never;
+            path: {
+                provider_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1414,7 +1769,7 @@ export interface operations {
             };
         };
     };
-    google_callback_api_v1_auth_google_callback_get: {
+    mail_callback_api_v1_auth__provider_name__callback_get: {
         parameters: {
             query?: {
                 code?: string | null;
@@ -1422,7 +1777,9 @@ export interface operations {
                 error?: string | null;
             };
             header?: never;
-            path?: never;
+            path: {
+                provider_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1500,11 +1857,13 @@ export interface operations {
             };
         };
     };
-    disconnect_gmail_api_v1_me_gmail_delete: {
+    disconnect_mailbox_api_v1_me_mailboxes__mailbox_id__delete: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                mailbox_id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1516,6 +1875,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2014,7 +2382,7 @@ export interface operations {
     app_shell_api_v1_app_shell_get: {
         parameters: {
             query?: {
-                runtime?: "v1" | "v2";
+                runtime?: "v1" | "v2" | "v3";
             };
             header?: never;
             path?: never;
@@ -2330,6 +2698,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StripeSync"];
+                };
+            };
+        };
+    };
+    evals_state_api_v1_admin_evals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalsState"];
+                };
+            };
+        };
+    };
+    create_eval_api_v1_admin_evals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalRunCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalRunRow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    eval_detail_api_v1_admin_evals__eval_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalRunDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_eval_api_v1_admin_evals__eval_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalRunRow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

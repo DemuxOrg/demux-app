@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, select, text, true, update
+from sqlalchemy import and_, delete, exists, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.context import BudgetExceeded, WorkspaceState
@@ -157,21 +157,26 @@ async def fail_stale_running(session: AsyncSession) -> int:
 
 
 async def workspaces_due_for_sync(session: AsyncSession, interval_min: int) -> list[uuid.UUID]:
-    """Ready workspaces not synced for `interval_min`, of users who still have access (a
-    lapsed subscription pauses syncing, and so LLM spend; the workspace is kept)."""
-    from app.models.user import User
+    """Ready workspaces not synced for `interval_min` whose mailbox can be read, of users
+    who still have access (a lapsed subscription pauses syncing, and so LLM spend; the
+    workspace is kept)."""
+    from app.models.connection import MailConnection
     from app.models.workspace import WorkspaceStatus
     from app.services import access
 
     cutoff = datetime.now(UTC) - timedelta(minutes=interval_min)
+    readable = MailConnection.refresh_token_enc.is_not(None) & MailConnection.needs_reconnect.is_(
+        False
+    )
+    if settings.uses_fake_mailbox:  # dev: a workspace without a mailbox reads the sample
+        readable = readable | MailConnection.id.is_(None)
     rows = await session.execute(
         select(Workspace.id, Workspace.user_id)
-        .join(User, User.id == Workspace.user_id)
+        .outerjoin(MailConnection, MailConnection.workspace_id == Workspace.id)
         .where(
             Workspace.status == WorkspaceStatus.READY,
-            User.needs_reconnect.is_(False),
-            # Gmail disconnected: nothing to read (the dev fake mailbox needs no token).
-            true() if settings.uses_fake_mailbox else User.refresh_token_enc.is_not(None),
+            # Disconnected or expired mailbox: nothing to read until it is reconnected.
+            readable,
             (Workspace.last_synced_at.is_(None)) | (Workspace.last_synced_at < cutoff),
             ~exists().where(Run.workspace_id == Workspace.id, Run.status.in_(ACTIVE)),
         )

@@ -1,10 +1,12 @@
 "use client";
 
 /**
- * Profile (`/profile`, theme.md §8.6): first and last name (saved with PATCH /me; the
- * create page greets the user with the first name), the sign-in email, and the Gmail
- * Demux reads: connect, reconnect, switch accounts (Google sends the user back here) or
- * disconnect (asks first, inline; workspaces stay but stop syncing).
+ * Profile (`/profile`, theme.md §8.5): first and last name (saved with PATCH /me; the
+ * create page greets the user with the first name), the sign-in email, and every inbox
+ * Demux reads, one per workspace (Gmail or Outlook) plus the one waiting for the next
+ * workspace: reconnect (the provider sends the user back here; same account only),
+ * disconnect (asks first, inline; the workspace stays but stops syncing) or remove.
+ * New inboxes are connected on the create page.
  */
 import { Check, Lock } from "lucide-react";
 import { useState } from "react";
@@ -13,14 +15,27 @@ import { useShell } from "@/components/shell/AppShell";
 import { Button, ButtonLink } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { Spinner } from "@/components/ui/Spinner";
-import { api, ApiError, handleAuthError, type Me } from "@/lib/api";
-import { connectGmailUrl, useGmailReturn } from "@/lib/gmail";
+import { ProviderMark } from "@/components/brand/ProviderMark";
+import {
+  api,
+  ApiError,
+  handleAuthError,
+  type Mailbox,
+  type Me,
+} from "@/lib/api";
+import {
+  PROVIDERS,
+  readable,
+  reconnectUrl,
+  useMailReturn,
+  type MailReturn,
+} from "@/lib/mail";
 
 const card = "rounded-xl bg-surface px-6 py-6 shadow-panel sm:px-7";
 
 export function ProfileScreen() {
   const { me } = useShell();
-  const gmail = useGmailReturn();
+  const mail = useMailReturn();
 
   return (
     <main className="px-4 pt-[clamp(80px,12vh,128px)] pb-16">
@@ -31,7 +46,7 @@ export function ProfileScreen() {
             className="text-[30px] leading-[1.1] font-medium tracking-[-0.03em]"
           />
           <Reveal as="p" index={1} className="text-base text-ink-on-sky">
-            Your name and the Gmail Demux reads.
+            Your name and the inboxes Demux reads.
           </Reveal>
         </div>
         {me ? (
@@ -40,7 +55,10 @@ export function ProfileScreen() {
               <NameCard me={me} />
             </Reveal>
             <Reveal index={3}>
-              <AccountCard me={me} gmail={gmail} />
+              <AccountCard me={me} />
+            </Reveal>
+            <Reveal index={4}>
+              <InboxesCard me={me} mail={mail} />
             </Reveal>
           </>
         ) : (
@@ -154,121 +172,53 @@ function NameCard({ me }: { me: Me }) {
   );
 }
 
-function AccountCard({
-  me,
-  gmail,
-}: {
-  me: Me;
-  gmail: { connected: boolean; error: string | null };
-}) {
-  const { reload } = useShell();
-  const connected = me.gmail_connected && !me.needs_reconnect;
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // The dev fake mailbox reports "connected" with no address: nothing to disconnect.
-  const canDisconnect = me.gmail_connected && !!me.gmail_email;
-
-  async function disconnect() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.disconnectGmail();
-      await reload(); // the sidebar and the create page follow
-      setConfirming(false);
-    } catch (err) {
-      if (!handleAuthError(err))
-        setError(
-          err instanceof ApiError
-            ? err.message
-            : "Couldn't disconnect Gmail. Try again.",
-        );
-    } finally {
-      setBusy(false);
-    }
-  }
-
+function AccountCard({ me }: { me: Me }) {
   return (
     <section className={`${card} flex flex-col`} aria-labelledby="account">
       <h2 id="account" className="text-[15px] font-semibold">
         Account
       </h2>
-      <dl className="mt-2 flex flex-col divide-y divide-line-soft">
-        <div className="flex flex-col gap-1 py-4">
+      <dl className="mt-2 flex flex-col">
+        <div className="flex flex-col gap-1 pt-4">
           <dt className="text-[13px] text-ink-3">Sign-in email</dt>
           <dd className="truncate text-[15px] font-medium">{me.email}</dd>
         </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 py-4">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <dt className="text-[13px] text-ink-3">Gmail Demux reads</dt>
-            <dd className="truncate text-[15px] font-medium">
-              {me.gmail_connected
-                ? (me.gmail_email ?? "Connected")
-                : "Not connected"}
-            </dd>
-            {me.needs_reconnect ? (
-              <dd className="text-[13px] text-danger">
-                Disconnected. Reconnect to keep your workspaces updated.
-              </dd>
-            ) : (
-              gmail.connected &&
-              me.gmail_connected && (
-                <dd className="flex items-center gap-1.5 text-[13px] text-violet-ink">
-                  <Check size={14} strokeWidth={2.4} aria-hidden /> Connected
-                </dd>
-              )
-            )}
-          </div>
-          {confirming ? (
-            <div className="flex w-full flex-wrap items-center justify-end gap-3">
-              <p className="mr-auto text-[13px] text-ink-2">
-                Disconnect {me.gmail_email}? Your workspaces stay but stop
-                updating.
-              </p>
-              <Button
-                variant="quiet"
-                disabled={busy}
-                onClick={() => setConfirming(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="quiet"
-                loading={busy}
-                onClick={disconnect}
-                className="text-danger hover:text-danger"
-              >
-                Disconnect
-              </Button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {canDisconnect && (
-                <Button variant="quiet" onClick={() => setConfirming(true)}>
-                  Disconnect
-                </Button>
-              )}
-              <ButtonLink
-                href={connectGmailUrl("profile")}
-                external
-                variant="quiet"
-              >
-                {me.needs_reconnect
-                  ? "Reconnect Gmail"
-                  : connected
-                    ? "Use another account"
-                    : "Connect Gmail"}
-              </ButtonLink>
-            </div>
-          )}
-        </div>
       </dl>
-      {(error ?? gmail.error) && (
+    </section>
+  );
+}
+
+/** Every inbox Demux reads: one per workspace, plus the one waiting for the next. */
+function InboxesCard({ me, mail }: { me: Me; mail: MailReturn }) {
+  return (
+    <section className={`${card} flex flex-col`} aria-labelledby="inboxes">
+      <h2 id="inboxes" className="text-[15px] font-semibold">
+        Inboxes
+      </h2>
+      <p className="mt-1 text-[13px] text-ink-3">
+        Each workspace reads its own inbox.
+      </p>
+      {me.mailboxes.length === 0 ? (
+        <p className="py-4 text-sm text-ink-2">
+          No inbox yet. You connect one when you create a workspace.
+        </p>
+      ) : (
+        <ul className="mt-2 flex flex-col divide-y divide-line-soft">
+          {me.mailboxes.map((m) => (
+            <InboxRow
+              key={m.id}
+              mailbox={m}
+              justConnected={mail.connected && mail.provider === m.provider}
+            />
+          ))}
+        </ul>
+      )}
+      {mail.error && (
         <p
           role="alert"
           className="mb-3 rounded-sm bg-danger-bg px-4 py-3 text-sm text-danger"
         >
-          {error ?? gmail.error}
+          {mail.error}
         </p>
       )}
       <p className="flex items-center gap-2 border-t border-line-soft pt-4 text-[13px] text-ink-3">
@@ -276,5 +226,115 @@ function AccountCard({
         an email.
       </p>
     </section>
+  );
+}
+
+function InboxRow({
+  mailbox: m,
+  justConnected,
+}: {
+  mailbox: Mailbox;
+  justConnected: boolean;
+}) {
+  const { reload } = useShell();
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const waiting = m.workspace_id === null;
+  const label = PROVIDERS[m.provider].label;
+
+  async function disconnect() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.disconnectMailbox(m.id);
+      await reload(); // the sidebar, the create page and the workspace follow
+      setConfirming(false);
+    } catch (err) {
+      if (!handleAuthError(err))
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : `Couldn't disconnect ${label}. Try again.`,
+        );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-3 py-4">
+      <ProviderMark provider={m.provider} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <p className="truncate text-[15px] font-medium">{m.email}</p>
+        <p className="truncate text-[13px] text-ink-3">
+          {waiting ? "Ready for your next workspace" : m.workspace_name}
+        </p>
+        {m.needs_reconnect ? (
+          <p className="text-[13px] text-danger">Needs reconnecting</p>
+        ) : !m.connected ? (
+          <p className="text-[13px] text-ink-3">Disconnected</p>
+        ) : (
+          justConnected && (
+            <p className="flex items-center gap-1.5 text-[13px] text-violet-ink">
+              <Check size={14} strokeWidth={2.4} aria-hidden /> Connected
+            </p>
+          )
+        )}
+      </div>
+      {confirming ? (
+        <div className="flex w-full flex-wrap items-center justify-end gap-3">
+          <p className="mr-auto text-[13px] text-ink-2">
+            Disconnect {m.email}? {m.workspace_name} stays but stops updating.
+          </p>
+          <Button
+            variant="quiet"
+            disabled={busy}
+            onClick={() => setConfirming(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="quiet"
+            loading={busy}
+            onClick={disconnect}
+            className="text-danger hover:text-danger"
+          >
+            Disconnect
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {!waiting && !readable(m) && (
+            <ButtonLink
+              href={reconnectUrl(m, "profile")}
+              external
+              variant="quiet"
+            >
+              Reconnect
+            </ButtonLink>
+          )}
+          {waiting ? (
+            <Button variant="quiet" loading={busy} onClick={disconnect}>
+              Remove
+            </Button>
+          ) : (
+            m.connected && (
+              <Button variant="quiet" onClick={() => setConfirming(true)}>
+                Disconnect
+              </Button>
+            )
+          )}
+        </div>
+      )}
+      {error && (
+        <p
+          role="alert"
+          className="w-full rounded-sm bg-danger-bg px-4 py-3 text-sm text-danger"
+        >
+          {error}
+        </p>
+      )}
+    </li>
   );
 }

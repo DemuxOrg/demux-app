@@ -10,12 +10,13 @@ from app.models import Change, LLMCall, ProcessedMessage, Run, RunKind, RunStatu
 from app.services import runs
 from app.services.workspaces import create_workspace, delete_workspace
 from app.worker import execute_run
-from tests.helpers import GOOD_APP, SMALL_MAILBOX, ScriptedLLM, dt
-from tests.test_flows import DESIGN_TURNS, build_llm
+from tests.helpers import SMALL_MAILBOX, ScriptedLLM, add_mailbox, dt
+from tests.test_flows import DESIGN_TURNS, GOOD_STUDIO_APP, build_llm
 
 
 async def test_claim_one_run_per_workspace(session, dev_user):
     ws = await create_workspace(session, dev_user.id, "orders")
+    await add_mailbox(session, dev_user.id)
     ws2 = await create_workspace(session, dev_user.id, "other")
     # A second run queued for ws behind the build (as if the build finished enqueueing).
     session.add(Run(workspace_id=ws.id, kind=RunKind.SYNC, status=RunStatus.QUEUED))
@@ -44,7 +45,7 @@ async def test_execute_build_then_sync(session, session_factory, dev_user):
     await session.refresh(run)
     await session.refresh(ws)
     assert run.status == RunStatus.DONE, run.error
-    assert ws.status == "ready" and ws.app_html == GOOD_APP and ws.data["order"]
+    assert ws.status == "ready" and ws.app_html == GOOD_STUDIO_APP and ws.data["order"]
     assert ws.data_version >= 1 and ws.app_version == 1
     assert run.input_tokens > 0 and float(run.cost_usd) > 0
     assert any(e["label"].startswith("Saved") for e in run.events)
@@ -133,16 +134,22 @@ async def test_build_keeps_a_name_the_user_chose(session, session_factory, dev_u
     assert ws.name == "My Shopping"
 
 
-async def test_no_scheduled_sync_without_gmail(session, dev_user):
-    from app.auth.google import unlink_gmail
+async def test_no_scheduled_sync_without_a_readable_mailbox(session, dev_user):
     from app.models.workspace import WorkspaceStatus
+    from app.services import connections
 
     ws = Workspace(user_id=dev_user.id, name="orders", prompt="orders")
     ws.status = WorkspaceStatus.READY
     session.add(ws)
     await session.flush()
+    assert ws.id not in await runs.workspaces_due_for_sync(session, 10)  # no mailbox
+    conn = await add_mailbox(session, dev_user.id, workspace_id=ws.id)
     assert ws.id in await runs.workspaces_due_for_sync(session, 10)
-    await unlink_gmail(session, dev_user)
+    conn.needs_reconnect = True
+    await session.flush()
+    assert ws.id not in await runs.workspaces_due_for_sync(session, 10)
+    conn.needs_reconnect = False
+    await connections.disconnect(session, dev_user.id, conn.id)
     assert ws.id not in await runs.workspaces_due_for_sync(session, 10)
 
 
@@ -171,6 +178,7 @@ async def test_daily_budget_survives_deleting_a_workspace(session, session_facto
     await session.flush()
     await delete_workspace(session, dev_user.id, ws1.id)
 
+    await add_mailbox(session, dev_user.id)
     ws2 = await create_workspace(session, dev_user.id, "second")
     run2 = await runs.active_run(session, ws2.id)
     session.add(_llm_call(dev_user.id, 1.0, run_id=run2.id, workspace_id=ws2.id))
@@ -185,3 +193,112 @@ async def test_daily_budget_ignores_demo_seeds(session, dev_user):
     session.add(_llm_call(dev_user.id, 1.25))
     await session.flush()
     assert await runs.spent_today(session, dev_user.id) == pytest.approx(1.25)
+
+
+async def test_deleted_run_is_stopped(session, session_factory, dev_user):
+    """Cancelling a build deletes its workspace; the worker then stops the run's task
+    (no more LLM spend), and leaves the others alone."""
+    import asyncio
+
+    from app.worker import Worker
+
+    gone = await create_workspace(session, dev_user.id, "cancel me")
+    await add_mailbox(session, dev_user.id)
+    kept = await create_workspace(session, dev_user.id, "keep me")
+    gone_run = await runs.active_run(session, gone.id)
+    kept_run = await runs.active_run(session, kept.id)
+    worker = Worker()
+    worker.running = {
+        gone_run.id: asyncio.create_task(asyncio.sleep(60)),
+        kept_run.id: asyncio.create_task(asyncio.sleep(60)),
+    }
+    assert await worker.stop_deleted_runs(session_factory) == 0
+
+    await delete_workspace(session, dev_user.id, gone.id)
+    assert await worker.stop_deleted_runs(session_factory) == 1
+    await asyncio.sleep(0)
+    assert worker.running[gone_run.id].cancelled()
+    assert not worker.running[kept_run.id].done()
+    worker.running[kept_run.id].cancel()
+
+
+async def test_a_run_reads_its_own_workspaces_mailbox(session, session_factory, dev_user):
+    """Gmail in one workspace, Outlook in the other: a sync opens only its own, and an
+    expired Outlook marks only that connection for reconnecting."""
+    from app.mail.base import ReconnectRequired
+    from app.models import MailConnection, MailProvider
+    from app.models.workspace import WorkspaceStatus
+
+    def ready(name):
+        return Workspace(
+            user_id=dev_user.id,
+            name=name,
+            prompt=name,
+            status=WorkspaceStatus.READY,
+            config={"queries": ["order"]},
+        )
+
+    gmail_ws, outlook_ws = ready("gmail"), ready("outlook")
+    session.add_all([gmail_ws, outlook_ws])
+    await session.flush()
+    gmail = await add_mailbox(session, dev_user.id, workspace_id=gmail_ws.id)
+    outlook = await add_mailbox(
+        session,
+        dev_user.id,
+        MailProvider.OUTLOOK,
+        email="me@outlook.com",
+        workspace_id=outlook_ws.id,
+    )
+
+    class Expired:
+        async def search(self, *a, **kw):
+            raise ReconnectRequired("token revoked")
+
+        search_ids = search_ids_any = search
+
+        async def get_thread(self, *a):
+            raise ReconnectRequired("token revoked")
+
+    opened = []
+
+    def factory(ref):
+        opened.append(ref)
+        return Expired()
+
+    sync = await runs.enqueue(session, outlook_ws.id, RunKind.SYNC)
+    await runs.claim_next(session)
+    await execute_run(
+        sync.id, llm=ScriptedLLM([]), mailbox_factory=factory, session_factory=session_factory
+    )
+    await session.refresh(sync)
+    assert [(r.id, r.provider) for r in opened] == [(outlook.id, MailProvider.OUTLOOK)]
+    assert sync.status == RunStatus.FAILED
+    assert sync.error == "reconnect_required: Outlook access expired. Reconnect Outlook."
+    assert (await session.get(MailConnection, outlook.id)).needs_reconnect is True
+    assert (await session.get(MailConnection, gmail.id)).needs_reconnect is False
+
+
+async def test_a_disconnected_mailbox_fails_the_run_without_reading(
+    session, session_factory, dev_user
+):
+    from app.models import MailProvider
+    from app.models.workspace import WorkspaceStatus
+    from app.services import connections
+
+    ws = Workspace(user_id=dev_user.id, name="w", prompt="w", status=WorkspaceStatus.READY)
+    session.add(ws)
+    await session.flush()
+    conn = await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK, workspace_id=ws.id)
+    await connections.disconnect(session, dev_user.id, conn.id)
+    sync = await runs.enqueue(session, ws.id, RunKind.SYNC)
+    await runs.claim_next(session)
+    await execute_run(
+        sync.id,
+        llm=ScriptedLLM([]),
+        mailbox_factory=lambda _ref: object(),
+        session_factory=session_factory,
+    )
+    await session.refresh(sync)
+    assert sync.error == "mail_not_connected: Outlook is disconnected. Reconnect Outlook."
+    await session.refresh(conn)
+    assert conn.needs_reconnect is False  # disconnected by the user, not expired

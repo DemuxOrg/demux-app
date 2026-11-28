@@ -10,6 +10,8 @@ import type { components } from "./api-types";
 
 type S = components["schemas"];
 export type Me = S["Me"];
+export type Mailbox = S["MailboxRead"];
+export type MailProvider = Mailbox["provider"];
 export type Access = S["AccessInfo"];
 export type MeUpdate = S["MeUpdate"];
 export type WorkspaceSummary = S["WorkspaceSummary"];
@@ -41,6 +43,11 @@ export type AdminAccessState = S["AdminAccessState"];
 export type AdminGrant = S["AdminGrant"];
 export type AdminGrantCreate = S["AdminGrantCreate"];
 export type AdminCustomer = S["AdminCustomer"];
+export type EvalsState = S["EvalsState"];
+export type EvalRunRow = S["EvalRunRow"];
+export type EvalRunDetail = S["EvalRunDetail"];
+export type EvalScenarioResult = S["EvalScenarioResult"];
+export type EvalParts = S["EvalParts"];
 export type AdminRange = 7 | 30 | 90;
 
 export const API_URL =
@@ -48,8 +55,6 @@ export const API_URL =
 /** The marketing site, where people subscribe. */
 export const LANDING_URL =
   process.env.NEXT_PUBLIC_LANDING_URL || "https://www.usedemux.com";
-/** Starts the backend-owned Gmail OAuth flow (a full-page navigation, not fetch). */
-export const CONNECT_GMAIL_URL = `${API_URL}/api/v1/auth/google/login`;
 
 export class ApiError extends Error {
   constructor(
@@ -63,10 +68,15 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_URL}/api/v1${path}`, {
+    // Fresh by default; a caller may choose otherwise (the app shell revalidates).
+    cache: "no-store",
     ...init,
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...init?.headers },
-    cache: "no-store",
+    // Only requests with a body declare one: a GET with a JSON Content-Type is not a
+    // "simple" cross-origin request, so the browser would send a preflight OPTIONS first.
+    headers: init?.body
+      ? { "Content-Type": "application/json", ...init.headers }
+      : init?.headers,
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -90,11 +100,14 @@ export const api = {
   me: () => request<Me>("/me"),
   updateMe: (body: MeUpdate) =>
     request<Me>("/me", { method: "PATCH", body: JSON.stringify(body) }),
-  disconnectGmail: () => request<Me>("/me/gmail", { method: "DELETE" }),
+  /** Forget one inbox's tokens (a waiting one is removed; a workspace's pauses syncing). */
+  disconnectMailbox: (id: string) =>
+    request<Me>(`/me/mailboxes/${id}`, { method: "DELETE" }),
   /** Re-read the user's subscription from Stripe ("I've subscribed, check again"). */
   refreshAccess: () => post<Me>("/me/access/refresh"),
+  // ~600 KB gzipped: the browser keeps it and revalidates it with its ETag (a 304).
   appShell: (runtime: AppRuntime = "v1") =>
-    request<AppShell>(`/app-shell?runtime=${runtime}`),
+    request<AppShell>(`/app-shell?runtime=${runtime}`, { cache: "no-cache" }),
   listWorkspaces: () => request<WorkspaceSummary[]>("/workspaces"),
   createWorkspace: (prompt: string) =>
     post<WorkspaceSummary>("/workspaces", { prompt }),
@@ -122,6 +135,23 @@ export const api = {
     post<ActiveRun>(`/workspaces/${id}/setup`, body),
 };
 
+const shells = new Map<AppRuntime, Promise<AppShell>>();
+
+/**
+ * The iframe shell of an app runtime, fetched once per page load and shared by every
+ * workspace (v2 inlines the component kit, about 1 MB). A failed fetch is forgotten, so
+ * the next call tries again.
+ */
+export function loadAppShell(runtime: AppRuntime): Promise<AppShell> {
+  let shell = shells.get(runtime);
+  if (!shell) {
+    shell = api.appShell(runtime);
+    shells.set(runtime, shell);
+    shell.catch(() => shells.delete(runtime));
+  }
+  return shell;
+}
+
 /** Staff-only endpoints (/admin pages). Non-admins get 404 from every one of them. */
 export const adminApi = {
   overview: (days: AdminRange) =>
@@ -140,6 +170,11 @@ export const adminApi = {
   revokeAccess: (id: string) =>
     post<AdminGrant>(`/admin/access/grants/${id}/revoke`),
   syncStripe: () => post<{ synced: number }>("/admin/access/stripe-sync"),
+  evals: () => request<EvalsState>("/admin/evals"),
+  evalRun: (id: string) => request<EvalRunDetail>(`/admin/evals/${id}`),
+  createEval: (repeats: number, scenario_ids: string[]) =>
+    post<EvalRunRow>("/admin/evals", { repeats, scenario_ids }),
+  cancelEval: (id: string) => post<EvalRunRow>(`/admin/evals/${id}/cancel`),
 };
 
 /** The app answers 402 to a signed-in user without a subscription, trial or free access. */

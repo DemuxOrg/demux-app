@@ -3,41 +3,62 @@
 /**
  * Create (`/workspaces/new`, theme.md §8.1–8.2).
  *
- * Step "connect": while no Gmail is connected (or it needs a reconnect), one card with
- * "Connect with Google". Google sends the user back here (`?gmail=connected` or
- * `?error=…`). Step "prompt": "Hello, first name" (the name given at sign-up), "What do
- * you want to track?" and the prompt card. Build opens the new workspace in the same area.
- * Steps change inside a transition so they slide calmly (StepTransition).
+ * Every workspace reads its own inbox, Gmail or Outlook, so each new one starts with
+ * one: step "connect" shows a card with one button per provider the server can connect
+ * while no inbox waits for the next workspace (or the user chose "Use another inbox").
+ * The provider sends the user back here (`?mail=connected` or `?error=…`). Step
+ * "prompt": "Hello, first name" (the name given at sign-up), "What do you want to
+ * track?", the prompt card and the inbox line (which inbox it will read). Build creates
+ * the workspace with that inbox and opens it in the same area. Steps change inside a
+ * transition so they slide calmly (StepTransition).
  */
-import { ArrowRight, Lock } from "lucide-react";
+import { ArrowRight, Lock, Mail } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { LogoMark } from "@/components/brand/Logo";
+import { ProviderMark } from "@/components/brand/ProviderMark";
 import { StepTransition } from "@/components/motion/PageTransition";
 import { Reveal, RevealText } from "@/components/motion/Reveal";
 import { MAX_WORKSPACES, useShell } from "@/components/shell/AppShell";
-import { ButtonLink } from "@/components/ui/Button";
+import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
-import { api, ApiError, handleAuthError } from "@/lib/api";
-import { connectGmailUrl, useGmailReturn } from "@/lib/gmail";
+import {
+  api,
+  ApiError,
+  handleAuthError,
+  type Mailbox,
+  type MailProvider,
+} from "@/lib/api";
+import {
+  connectMailUrl,
+  nextMailbox,
+  PROVIDERS,
+  readable,
+  useMailReturn,
+} from "@/lib/mail";
 import { PromptCard } from "./PromptCard";
+import { workspacePath } from "@/lib/workspaceUrl";
 
 export function CreateWorkspace() {
   const router = useRouter();
   const { me, workspaces, loadError, reload } = useShell();
-  const { error: oauthError } = useGmailReturn();
+  const { error: oauthError } = useMailReturn();
   const [error, setError] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState(false); // "Use another inbox"
 
   async function build(prompt: string): Promise<boolean> {
     setError(null);
     try {
       const ws = await api.createWorkspace(prompt);
       void reload(); // the drawer lists it right away
-      router.push(`/workspaces/${ws.id}`);
+      router.push(workspacePath(ws));
       return true;
     } catch (e) {
       if (handleAuthError(e)) return false;
-      if (e instanceof ApiError && e.code === "gmail_not_connected")
+      if (
+        e instanceof ApiError &&
+        (e.code === "mail_not_connected" || e.code === "reconnect_required")
+      )
         await reload(); // back to the connect step
       setError(
         e instanceof ApiError
@@ -49,12 +70,15 @@ export function CreateWorkspace() {
   }
 
   const ready = me !== null && workspaces !== null;
+  const next = me ? nextMailbox(me.mailboxes) : null;
+  const full = (workspaces?.length ?? 0) >= MAX_WORKSPACES;
+  // Dev only: without an inbox, a workspace reads the sample mailbox.
+  const canBuild = next ? readable(next) : !!me?.sample_mailbox;
   const step = !ready
     ? "loading"
-    : !me.gmail_connected || me.needs_reconnect
+    : !full && (choosing || !canBuild)
       ? "connect"
       : "prompt";
-  const full = (workspaces?.length ?? 0) >= MAX_WORKSPACES;
   const problem = error ?? oauthError ?? loadError;
 
   return (
@@ -69,7 +93,11 @@ export function CreateWorkspace() {
           </div>
         ) : step === "connect" ? (
           <div className="flex w-full flex-1 items-center justify-center pt-20 pb-16">
-            <ConnectCard reconnect={!!me?.needs_reconnect} error={problem} />
+            <ConnectCard
+              providers={me?.mail_providers ?? []}
+              error={problem}
+              onBack={canBuild ? () => setChoosing(false) : undefined}
+            />
           </div>
         ) : (
           <div className="flex w-full flex-col items-center gap-6 pt-[clamp(88px,20vh,220px)]">
@@ -106,12 +134,14 @@ export function CreateWorkspace() {
               </Reveal>
             ) : (
               <Reveal
-                as="p"
                 index={4}
-                className="-mt-1 flex items-center gap-2 text-center text-[13px] text-ink-on-sky"
+                className="-mt-1 flex flex-col items-center gap-2 text-center text-[13px] text-ink-on-sky"
               >
-                <Lock size={14} aria-hidden /> Read-only. Demux never sends or
-                changes an email.
+                <InboxLine mailbox={next} onChange={() => setChoosing(true)} />
+                <p className="flex items-center gap-2">
+                  <Lock size={14} aria-hidden /> Read-only. Demux never sends or
+                  changes an email.
+                </p>
               </Reveal>
             )}
             {problem && (
@@ -129,13 +159,45 @@ export function CreateWorkspace() {
   );
 }
 
-/** One idea: connect the Gmail Demux will read (it can differ from the login email). */
-function ConnectCard({
-  reconnect,
-  error,
+/** Which inbox the new workspace will read, and a way to pick another. */
+function InboxLine({
+  mailbox,
+  onChange,
 }: {
-  reconnect: boolean;
+  mailbox: Mailbox | null;
+  onChange: () => void;
+}) {
+  return (
+    <p className="flex max-w-full items-center gap-2">
+      {mailbox ? (
+        <ProviderMark provider={mailbox.provider} size={14} />
+      ) : (
+        <Mail size={14} aria-hidden className="shrink-0" />
+      )}
+      <span className="truncate">
+        Reading {mailbox ? mailbox.email : "the sample mailbox"}
+      </span>
+      <span aria-hidden>·</span>
+      <button
+        type="button"
+        onClick={onChange}
+        className="shrink-0 rounded font-medium text-ink hover:underline"
+      >
+        {mailbox ? "Use another inbox" : "Connect an inbox"}
+      </button>
+    </p>
+  );
+}
+
+/** One idea: connect the inbox this workspace reads (it can differ from the login). */
+function ConnectCard({
+  providers,
+  error,
+  onBack,
+}: {
+  providers: MailProvider[];
   error: string | null;
+  onBack?: () => void;
 }) {
   return (
     <Reveal
@@ -145,14 +207,14 @@ function ConnectCard({
       <LogoMark size={56} className="animate-dmx-breathe" />
       <div className="flex flex-col gap-3">
         <RevealText
-          text={reconnect ? "Reconnect your Gmail" : "Connect your Gmail"}
+          text="Connect an inbox"
           delay={120}
           className="text-[30px] leading-[1.1] font-medium tracking-[-0.03em]"
         />
         <Reveal as="p" index={3} className="text-base text-ink-2">
-          {reconnect
-            ? "Google stopped letting Demux read your Gmail. Reconnect to keep your workspaces up to date."
-            : "Demux reads the emails that match what you ask for and builds a workspace that keeps itself up to date. It can be a different account from the one you signed in with."}
+          This workspace reads one inbox, Gmail or Outlook. It can be a
+          different account from the one you signed in with, and from your other
+          workspace&apos;s.
         </Reveal>
       </div>
       {error && (
@@ -163,21 +225,45 @@ function ConnectCard({
           {error}
         </p>
       )}
-      <Reveal index={4} className="flex flex-col items-center gap-4">
-        <ButtonLink href={connectGmailUrl("new")} external className="w-full">
-          Connect with Google{" "}
-          <ArrowRight
-            size={18}
-            strokeWidth={2.2}
-            aria-hidden
-            className="dmx-nudge"
-          />
-        </ButtonLink>
+      <Reveal index={4} className="flex flex-col gap-[10px]">
+        {providers.length === 0 ? (
+          <p className="rounded-sm bg-surface-2 px-4 py-3 text-sm text-ink-2">
+            Inbox connection isn&apos;t set up on this server yet.
+          </p>
+        ) : (
+          providers.map((p) => <ProviderButton key={p} provider={p} />)
+        )}
+      </Reveal>
+      <Reveal index={5} className="flex flex-col items-center gap-4">
+        {onBack && (
+          <Button variant="quiet" onClick={onBack}>
+            Back
+          </Button>
+        )}
         <p className="flex items-center gap-2 text-[13px] text-ink-3">
           <Lock size={14} aria-hidden /> Read-only. Demux never sends or changes
           an email.
         </p>
       </Reveal>
     </Reveal>
+  );
+}
+
+/** A provider choice (theme.md §8.1): white pill, provider mark, nudging arrow. */
+function ProviderButton({ provider }: { provider: MailProvider }) {
+  return (
+    <a
+      href={connectMailUrl(provider, { next: "new" })}
+      className="group inline-flex h-12 w-full items-center justify-center gap-3 rounded-full border border-line bg-surface px-[22px] text-base font-medium text-ink transition-[background-color,transform] duration-150 ease-dmx hover:bg-surface-2 focus-visible:ring-[3px] focus-visible:ring-violet/25 active:scale-[0.98]"
+    >
+      <ProviderMark provider={provider} />
+      Continue with {PROVIDERS[provider].company}
+      <ArrowRight
+        size={18}
+        strokeWidth={2.2}
+        aria-hidden
+        className="dmx-nudge"
+      />
+    </a>
   );
 }

@@ -11,7 +11,7 @@ import {
   Card,
   Empty,
   ErrorNote,
-  GmailPill,
+  MailPill,
   Loading,
   PageHeader,
   Pill,
@@ -105,9 +105,10 @@ export default function AdminUserPage({
         right={
           <span className="flex flex-wrap items-center gap-2">
             <AccessPill access={u.access} />
-            <GmailPill
-              connected={u.gmail_connected}
+            <MailPill
+              connected={u.mail_connected}
               needsReconnect={u.needs_reconnect}
+              providers={u.mail_providers}
             />
           </span>
         }
@@ -133,8 +134,8 @@ export default function AdminUserPage({
       >
         {counted === 0 ? (
           <Empty>
-            Not counted yet: the worker counts once an hour while Gmail is
-            connected.
+            Not counted yet: the worker counts once an hour while an inbox
+            (Gmail or Outlook) is connected.
           </Empty>
         ) : (
           <TimeChart

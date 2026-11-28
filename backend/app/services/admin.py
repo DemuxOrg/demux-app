@@ -21,6 +21,7 @@ from sqlalchemy.orm import load_only
 
 from app.models.access import AccessGrant, BillingCustomer
 from app.models.auth import AuthSession
+from app.models.connection import MailConnection
 from app.models.run import ProcessedMessage, Run, RunKind, RunStatus
 from app.models.usage import LLMCall, MailboxDailyStat
 from app.models.user import User
@@ -28,6 +29,8 @@ from app.models.workspace import Workspace
 from app.services import access
 
 RANGES = (7, 30, 90)
+# Staff spending (demo inbox, evals): in the totals, never in a user's cost.
+STAFF_PHASES = ("seed", "eval")
 RUNS_PER_WORKSPACE = 50
 # Prefixes the worker puts on run errors (app/worker.py); anything else is shown as a code.
 ERROR_CODES = (
@@ -181,7 +184,7 @@ async def overview(session: AsyncSession, days: int) -> Overview:
 
     per_user = (
         select(day.label("d"), LLMCall.user_id, func.sum(LLMCall.cost_usd).label("c"))
-        .where(in_range, LLMCall.user_id.is_not(None), LLMCall.phase != "seed")
+        .where(in_range, LLMCall.user_id.is_not(None), LLMCall.phase.not_in(STAFF_PHASES))
         .group_by(day, LLMCall.user_id)
         .subquery()
     )
@@ -251,8 +254,9 @@ class UserRow:
     cost_7d: float
     cost_30d: float
     cost_total: float
-    gmail_connected: bool
-    needs_reconnect: bool
+    mail_connected: bool  # at least one mailbox Demux can read
+    needs_reconnect: bool  # at least one mailbox the provider stopped accepting
+    mail_providers: list[str]  # "gmail" / "outlook", one per connected mailbox
     access: str  # app/services/access.py: admin, subscription, grant, trial or none
 
 
@@ -308,6 +312,35 @@ async def _costs(
     return {k: (_f(a), _f(b), _f(c)) for k, a, b, c in rows}
 
 
+@dataclass
+class _MailState:
+    connected: bool = False
+    needs_reconnect: bool = False
+    providers: list[str] = field(default_factory=list)
+
+
+async def _mail_states(
+    session: AsyncSession, user_ids: list[uuid.UUID] | None = None
+) -> dict[uuid.UUID, _MailState]:
+    """Per user: whether their mailboxes can be read, and which providers (no address)."""
+    q = select(
+        MailConnection.user_id,
+        MailConnection.provider,
+        MailConnection.refresh_token_enc.is_not(None),
+        MailConnection.needs_reconnect,
+    ).order_by(MailConnection.created_at)
+    if user_ids is not None:
+        q = q.where(MailConnection.user_id.in_(user_ids))
+    out: dict[uuid.UUID, _MailState] = {}
+    for uid, provider, has_tokens, needs_reconnect in await session.execute(q):
+        state = out.setdefault(uid, _MailState())
+        if has_tokens:
+            state.providers.append(provider.value)
+            state.connected |= not needs_reconnect
+            state.needs_reconnect |= needs_reconnect
+    return out
+
+
 async def users_table(session: AsyncSession) -> list[UserRow]:
     users = list(await session.scalars(select(User)))
     ws_counts = dict(
@@ -327,8 +360,9 @@ async def users_table(session: AsyncSession) -> list[UserRow]:
         ).all()
     )
     received = await _received_per_day(session)
-    costs = await _costs(session, LLMCall.user_id, [LLMCall.phase != "seed"])
+    costs = await _costs(session, LLMCall.user_id, [LLMCall.phase.not_in(STAFF_PHASES)])
     active = await _last_active(session)
+    mail = await _mail_states(session)
     access_of = await access.for_users(session, users)
     rows = [
         UserRow(
@@ -343,8 +377,9 @@ async def users_table(session: AsyncSession) -> list[UserRow]:
             cost_7d=costs.get(u.id, (0.0, 0.0, 0.0))[0],
             cost_30d=costs.get(u.id, (0.0, 0.0, 0.0))[1],
             cost_total=costs.get(u.id, (0.0, 0.0, 0.0))[2],
-            gmail_connected=bool(u.refresh_token_enc),
-            needs_reconnect=u.needs_reconnect,
+            mail_connected=mail.get(u.id, _MailState()).connected,
+            needs_reconnect=mail.get(u.id, _MailState()).needs_reconnect,
+            mail_providers=mail.get(u.id, _MailState()).providers,
             access=access_of[u.id].status.value,
         )
         for u in users
@@ -532,9 +567,10 @@ async def user_detail(session: AsyncSession, user_id: uuid.UUID) -> UserDetail |
     workspaces = await _load_workspaces(session, Workspace.user_id == user_id)
     ws_rows = await _workspace_rows(session, workspaces, RUNS_PER_WORKSPACE)
     costs = await _costs(
-        session, LLMCall.user_id, [LLMCall.user_id == user_id, LLMCall.phase != "seed"]
+        session, LLMCall.user_id, [LLMCall.user_id == user_id, LLMCall.phase.not_in(STAFF_PHASES)]
     )
     c7, c30, ct = costs.get(user_id, (0.0, 0.0, 0.0))
+    mail = (await _mail_states(session, [user_id])).get(user_id, _MailState())
     span = _days(30, _today() - timedelta(days=1))
     daily = dict(
         (
@@ -563,8 +599,9 @@ async def user_detail(session: AsyncSession, user_id: uuid.UUID) -> UserDetail |
         cost_7d=c7,
         cost_30d=c30,
         cost_total=ct,
-        gmail_connected=bool(u.refresh_token_enc),
-        needs_reconnect=u.needs_reconnect,
+        mail_connected=mail.connected,
+        needs_reconnect=mail.needs_reconnect,
+        mail_providers=mail.providers,
         access=(await access.for_user(session, u)).status.value,
     )
     return UserDetail(user=row, mailbox_daily=[(d, daily.get(d)) for d in span], workspaces=ws_rows)

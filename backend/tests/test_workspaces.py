@@ -6,10 +6,11 @@ import uuid
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.auth.crypto import encrypt
 from app.core.errors import ConflictError
 from app.models import Run, RunStatus, Snapshot, User, Workspace
+from app.services import connections
 from app.services.workspaces import MAX_WORKSPACES_PER_USER, create_workspace
+from tests.helpers import add_mailbox
 
 URL = "/api/v1/workspaces"
 BODY = {"prompt": "Track invoices from my email"}
@@ -38,9 +39,11 @@ async def test_create_list_get_rename_delete(client):
     assert (await client.get(f"{URL}/{workspace['id']}")).status_code == 404
 
 
-async def test_workspace_limit_returns_409(client):
+async def test_workspace_limit_returns_409(client, session, dev_user):
     assert (await client.post(URL, json=BODY)).status_code == 201
+    await add_mailbox(session, dev_user.id)  # each workspace reads its own mailbox
     assert (await client.post(URL, json=BODY)).status_code == 201
+    await add_mailbox(session, dev_user.id)
     third = await client.post(URL, json=BODY)
     assert third.status_code == 409
     assert third.json()["error"]["code"] == "conflict"
@@ -82,6 +85,21 @@ async def test_user_isolation_everywhere(client, other_client):
     assert (await other_client.get(URL)).json() == []
 
 
+async def test_short_id_addresses_the_workspace(client, other_client):
+    ws = (await client.post(URL, json=BODY)).json()
+    short = ws["short_id"]
+    assert len(short) == 8 and short.isalnum() and short == short.lower()
+    fetched = await client.get(f"{URL}/{short}")
+    assert fetched.status_code == 200 and fetched.json()["id"] == ws["id"]
+    assert fetched.json()["short_id"] == short
+    assert (await client.get(f"{URL}/{short}/data")).status_code == 200
+    renamed = await client.patch(f"{URL}/{short}", json={"name": "Bills"})
+    assert renamed.json()["name"] == "Bills" and renamed.json()["short_id"] == short
+    # Another user's short id, or an unknown one, is 404 like a foreign UUID.
+    assert (await other_client.get(f"{URL}/{short}")).status_code == 404
+    assert (await client.get(f"{URL}/zzzzzzzz")).status_code == 404
+
+
 async def test_validation_error_uses_error_format(client):
     response = await client.post(URL, json={"prompt": ""})
     assert response.status_code == 422
@@ -119,14 +137,27 @@ async def test_app_shell_lists_palettes(client):
         assert f':root[data-palette="{p["id"]}"]' in shell["head"]
 
 
-async def test_concurrent_creates_respect_the_limit(engine):
+async def test_app_shell_is_revalidated_with_its_etag(client):
+    """The ~1.6 MB shell is cached by the browser: a repeat visit gets a 304."""
+    first = await client.get("/api/v1/app-shell", params={"runtime": "v3"})
+    etag = first.headers["etag"]
+    assert first.status_code == 200 and "no-cache" in first.headers["cache-control"]
+    again = await client.get(
+        "/api/v1/app-shell", params={"runtime": "v3"}, headers={"If-None-Match": etag}
+    )
+    assert again.status_code == 304 and again.content == b""
+    other = await client.get("/api/v1/app-shell", params={"runtime": "v2"})
+    assert other.headers["etag"] != etag
+
+
+async def test_concurrent_creates_respect_the_limit(engine, monkeypatch):
     """Parallel requests each in their own transaction (committed data, cleaned up)."""
+    # No mailbox needed (as with the dev sample mailbox): only the limit is under test.
+    monkeypatch.setattr(connections, "sample_mailbox", lambda: True)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     email = f"race-{uuid.uuid4().hex[:8]}@demux.local"
     async with factory() as s:
-        user = User(
-            email=email, email_verified=True, gmail_email=email, refresh_token_enc=encrypt("t")
-        )
+        user = User(email=email, email_verified=True)
         s.add(user)
         await s.commit()
     go = asyncio.Event()

@@ -34,12 +34,18 @@ class Settings(BaseSettings):
     # Used by the test suite only (see tests/conftest.py).
     TEST_DATABASE_URL: str = "postgresql+asyncpg://demux:demux@localhost:5432/demux_test"
 
-    # --- Gmail connection (backend owns Google OAuth; login is better-auth in the frontend) ---
+    # --- Mail connections (the backend owns the Google and Microsoft OAuth flows; login is
+    # better-auth in the frontend). Each workspace reads one Gmail or Outlook mailbox.
     BACKEND_URL: str = "http://localhost:8000"
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
-    SECRET_KEY: str = ""  # signs the Gmail OAuth state
-    TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for Google tokens at rest
+    # Microsoft Entra app registration (docs/OUTLOOK_SETUP.md). "common" lets both personal
+    # (outlook.com, hotmail.com) and work or school accounts connect.
+    MICROSOFT_CLIENT_ID: str = ""
+    MICROSOFT_CLIENT_SECRET: str = ""
+    MICROSOFT_TENANT: str = "common"
+    SECRET_KEY: str = ""  # signs the OAuth state
+    TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for mail tokens at rest
 
     # --- LLM (any OpenAI-compatible endpoint with tool calling) ---
     LLM_BASE_URL: str = "https://router.huggingface.co/v1"
@@ -53,6 +59,23 @@ class Settings(BaseSettings):
     LLM_CALL_TIMEOUT_S: float = 60
     LLM_MAX_TOKENS: int = 8000
     LLM_TEMPERATURE: float = 0.2
+    # The interface designer (docs/UI_GENERATION_PLAN.md §11): this model designs and
+    # writes every workspace app (UX and code); the models above never write interface
+    # code. Its answers are long, so it gets more tokens and time. The fallback is the same
+    # model on another provider, so a build never quietly falls back to a weaker designer.
+    # Together serves GLM-5.2 at a steady ~365-390 tok/s; CoreWeave varied 225-335 (both
+    # measured 2026-11-27). Together costs more ($1.40/$4.40 vs $0.62/$2.42 per M).
+    UI_MODEL: str = "zai-org/GLM-5.2:together"
+    UI_FALLBACK_MODEL: str = "zai-org/GLM-5.2:coreweave"
+    # GLM reasons before it writes (~19k tokens seen): 24k cut apps off mid-code and the
+    # retry cost minutes.
+    UI_MAX_TOKENS: int = 40000
+    UI_CALL_TIMEOUT_S: float = 300
+    UI_TEMPERATURE: float = 0.7
+    # "none": GLM writes the app without hidden reasoning (~20k tokens fewer, about twice
+    # as fast). On Together "low" reasons as much as the default. Set "" to restore it.
+    UI_REASONING_EFFORT: str = "none"
+    UI_MAX_ATTEMPTS: int = 3  # first design + fixes after failed app checks
     MAX_USD_PER_RUN: float = 3.0
     MAX_USD_PER_DAY: float = 15.0
 
@@ -68,7 +91,7 @@ class Settings(BaseSettings):
     DATA_INLINE_MAX_CHARS: int = 120_000
     AGENT_DEBUG_TRANSCRIPTS: bool = False
     WORKER_CONCURRENCY: int = 3
-    # Dev only (ENV=dev): the worker reads this fake mailbox JSON instead of Gmail.
+    # Dev only (ENV=dev): workspaces without a mail connection read this fake mailbox JSON.
     DEV_FAKE_MAILBOX: str = ""
 
     # --- Admin (/admin) ---
@@ -80,6 +103,12 @@ class Settings(BaseSettings):
     TEST_GMAIL_PASSWORD: str = ""
     DEMO_IMAP_HOST: str = "imap.gmail.com"
     DEMO_MODEL: str = ""  # empty: BUILD_MODEL (a Qwen model on the Hugging Face router)
+    # Evals (/admin/evals): scenarios run at once, and the commit a score is recorded
+    # against. GIT_SHA / GIT_BRANCH are for images built without .git; otherwise .git is
+    # read directly (EVAL_GIT_DIR points at it when it is mounted elsewhere).
+    EVAL_CONCURRENCY: int = 3
+    GIT_SHA: str = ""
+    GIT_BRANCH: str = ""
 
     # --- Access (who may sign up and use Demux; app/services/access.py) ---
     # Stripe account the landing page bills with. A restricted key with read access to
@@ -114,6 +143,18 @@ class Settings(BaseSettings):
     @property
     def google_redirect_uri(self) -> str:
         return f"{self.BACKEND_URL}/api/v1/auth/google/callback"
+
+    @property
+    def microsoft_redirect_uri(self) -> str:
+        return f"{self.BACKEND_URL}/api/v1/auth/microsoft/callback"
+
+    @property
+    def google_configured(self) -> bool:
+        return bool(self.GOOGLE_CLIENT_ID and self.GOOGLE_CLIENT_SECRET)
+
+    @property
+    def microsoft_configured(self) -> bool:
+        return bool(self.MICROSOFT_CLIENT_ID and self.MICROSOFT_CLIENT_SECRET)
 
 
 settings = Settings()  # type: ignore[call-arg]

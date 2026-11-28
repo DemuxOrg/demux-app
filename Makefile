@@ -46,8 +46,8 @@ reset:  ## stop everything and delete the Postgres data volume
 # Accounts cascade: deleting a user deletes their sessions, password, workspaces and runs.
 PSQL = docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" "$$@"' psql
 
-users:  ## list dev accounts and the Gmail each one is connected to
-	@echo "SELECT email, first_name, last_name, email_verified AS verified, coalesce(gmail_email, '-') AS gmail, created_at::date AS created FROM users ORDER BY created_at;" | $(PSQL)
+users:  ## list dev accounts and the inboxes (Gmail / Outlook) their workspaces read
+	@echo "SELECT u.email, u.first_name, u.last_name, u.email_verified AS verified, coalesce(string_agg(c.provider || ':' || c.email || CASE WHEN c.workspace_id IS NULL THEN ' (next)' ELSE '' END, ', ' ORDER BY c.created_at), '-') AS inboxes, u.created_at::date AS created FROM users u LEFT JOIN mail_connections c ON c.user_id = u.id GROUP BY u.id ORDER BY u.created_at;" | $(PSQL)
 
 delete-user:  ## delete one dev account and all its data: make delete-user email=a@b.com
 	@[ -n "$(email)" ] || (echo 'usage: make delete-user email=a@b.com'; exit 1)
@@ -74,7 +74,8 @@ db:  ## start Postgres only (also creates demux_test on first run)
 	docker compose up -d --wait postgres
 
 prod-up: env  ## build and start the production-like stack (docker-compose.prod.yml)
-	$(COMPOSE_PROD) up -d --build --wait
+	GIT_SHA=$$(git rev-parse HEAD 2>/dev/null) GIT_BRANCH=$$(git rev-parse --abbrev-ref HEAD 2>/dev/null) \
+		$(COMPOSE_PROD) up -d --build --wait
 
 prod-down:  ## stop the production-like stack (keeps its data volume)
 	$(COMPOSE_PROD) down
@@ -105,7 +106,7 @@ gen-api:  ## regenerate frontend API types (backend must be running)
 kit:  ## build the component kit inlined into generated apps (app-kit/ → backend/app/agent/kit/)
 	cd app-kit && pnpm install --frozen-lockfile && pnpm build
 
-eval-agent:  ## run the agent eval scenarios (costs money): make eval-agent ARGS="--scenario 01"
+eval-agent:  ## run the agent evals from the CLI (costs money): make eval-agent ARGS="--scenario 01 --concurrency 3". From the UI: /admin/evals
 	cd backend && uv run python -m eval.agent $(ARGS)
 
 lint:

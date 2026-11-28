@@ -9,6 +9,8 @@ Responsible for:
 - `other_client`: same, but authenticated as a different user (for isolation tests).
 - Both test users have free access (an `access_grants` row each), like a paying
   customer; tests of the access gate itself remove it (`no_access`).
+- Both start with a Gmail connected for their next workspace. Each workspace takes its
+  own: a test creating a second one connects another first (`add_mailbox`).
 """
 
 import os
@@ -23,6 +25,11 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-not-for-production")
 os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "kPzK0H3cT0f3sX3r3l0mJQ0wqk0sYc5m2b3Zt1Vq3eE=")
 os.environ.setdefault("GOOGLE_CLIENT_ID", "test-client")
 os.environ.setdefault("GOOGLE_CLIENT_SECRET", "test-secret")
+# Outlook off unless a test turns it on, whatever the local .env says.
+os.environ["MICROSOFT_CLIENT_ID"] = ""
+os.environ["MICROSOFT_CLIENT_SECRET"] = ""
+os.environ["MICROSOFT_TENANT"] = "common"
+os.environ["BACKEND_URL"] = "http://localhost:8000"
 os.environ["AGENT_DEBUG_TRANSCRIPTS"] = "false"
 os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 
@@ -35,11 +42,11 @@ from sqlalchemy import select  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E402
 
 from app.api.deps import get_current_user  # noqa: E402
-from app.auth.crypto import encrypt  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_session  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import AccessGrant, User  # noqa: E402
+from tests.helpers import add_mailbox  # noqa: E402
 
 TEST_EMAILS = ("dev@demux.local", "other@demux.local")
 
@@ -100,16 +107,13 @@ def _override_session(session):
 
 
 async def _make_user(session: AsyncSession, email: str) -> User:
+    """A verified test user with a Gmail connected for their next workspace."""
     user = await session.scalar(select(User).where(User.email == email))
     if user is None:
-        user = User(
-            email=email,
-            email_verified=True,
-            gmail_email=email,
-            refresh_token_enc=encrypt("test-refresh-token"),
-        )
+        user = User(email=email, email_verified=True)
         session.add(user)
         await session.flush()
+        await add_mailbox(session, user.id, email=email)
     return user
 
 

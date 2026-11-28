@@ -3,10 +3,15 @@
 - Claims queued runs from Postgres (`FOR UPDATE SKIP LOCKED`), at most one run per
   workspace at a time, up to WORKER_CONCURRENCY runs in parallel.
 - Every SYNC_INTERVAL_MIN, enqueues a sync for each `ready` workspace with no active run
-  (skipping users who must reconnect Gmail).
-- About once an hour, counts each user's received messages per finished day (Gmail ids
+  (skipping workspaces whose mailbox is disconnected or must be reconnected).
+- Each run reads its workspace's own mailbox, Gmail or Outlook (app/services/connections.py).
+- About once an hour, counts each user's received messages per finished day (message ids
   only, never content) into `mailbox_daily_stats` for the admin pages.
 - Runs queued demo-inbox seeds from /admin (`app/services/demo.py`).
+- Stops a running run whose row is gone (its workspace was deleted, e.g. a cancelled
+  build), checked every tick, so it stops spending.
+- Runs queued evals from /admin/evals, one at a time, each in its own process
+  (`app/services/evals.py`).
 - Logs ids, counts and costs only.
 """
 
@@ -16,39 +21,35 @@ import signal
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app.agent import flows
 from app.agent.context import BudgetExceeded, RunContext, WorkspaceState
 from app.agent.llm import ChatModel, LLMError, MeteredLLM, OpenAICompatibleLLM, usage_scope
 from app.agent.loop import PhaseFailed
-from app.auth.google import UserTokenProvider
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.db.session import SessionLocal
 from app.mail.base import Mailbox, MailboxError, ReconnectRequired
-from app.mail.gmail import GmailMailbox
+from app.models.connection import MailConnection
 from app.models.run import Run, RunKind, RunStatus
-from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceStatus
-from app.services import demo, mailbox_stats, runs
+from app.services import connections, demo, evals, mailbox_stats, runs
+from app.services.connections import ConnectionRef
 
 logger = logging.getLogger("app.worker")
 
 
-def gmail_for(user_id: uuid.UUID) -> Mailbox:
-    if settings.uses_fake_mailbox:
-        from app.mail.fake import FakeMailbox
-
-        return FakeMailbox.from_file(settings.DEV_FAKE_MAILBOX)
-    return GmailMailbox(UserTokenProvider(SessionLocal, user_id))
+def mailbox_for(ref: ConnectionRef | None) -> Mailbox:
+    """The workspace's mailbox; None (no connection) is the dev sample mailbox."""
+    return connections.open_mailbox(ref, SessionLocal)
 
 
 async def execute_run(
     run_id: uuid.UUID,
     *,
     llm: ChatModel | None = None,
-    mailbox_factory=gmail_for,
+    mailbox_factory=mailbox_for,
     session_factory=SessionLocal,
     now: datetime | None = None,
 ) -> None:
@@ -58,10 +59,15 @@ async def execute_run(
         assert run is not None
         ws = await s.get(Workspace, run.workspace_id)
         assert ws is not None
-        user = await s.get(User, ws.user_id)
-        assert user is not None
-        kind, payload, user_id, ws_id = run.kind, dict(run.input), user.id, ws.id
-        needs_reconnect = user.needs_reconnect
+        kind, payload, user_id, ws_id = run.kind, dict(run.input), ws.user_id, ws.id
+        conn = await connections.for_workspace(s, user_id, ws_id)
+        # Plain values: the session commits below, which expires the row.
+        ref = ConnectionRef(conn.id, conn.provider) if conn else None
+        label = conn.provider.label if conn else "Mail"
+        has_tokens = bool(conn and conn.refresh_token_enc)
+        unreadable = not connections.usable(conn) and not (
+            conn is None and connections.sample_mailbox()
+        )
         if kind == RunKind.BUILD:
             ws.status = WorkspaceStatus.BUILDING
             ws.last_error = None
@@ -81,7 +87,7 @@ async def execute_run(
         recent = await runs.recent_summaries(s, ws_id) if kind == RunKind.EDIT else []
 
     persister = runs.DbPersister(session_factory, ws_id, run_id, user_id)
-    mailbox = mailbox_factory(user_id)
+    mailbox = mailbox_factory(ref)
     ctx = RunContext(
         state=state,
         mailbox=mailbox,
@@ -99,8 +105,8 @@ async def execute_run(
         session_factory=session_factory, user_id=user_id, workspace_id=ws_id, run_id=run_id
     ):
         try:
-            if needs_reconnect:
-                raise ReconnectRequired("reconnect required")
+            if unreadable:
+                raise ReconnectRequired("mailbox disconnected or expired")
             if kind == RunKind.BUILD:
                 summary = await flows.build(ctx, cfg)
                 ws_status = WorkspaceStatus.READY
@@ -111,13 +117,20 @@ async def execute_run(
         except flows.CannotBuild as e:
             status, error, ws_status = RunStatus.FAILED, str(e), WorkspaceStatus.FAILED
         except ReconnectRequired:
-            status, error = (
-                RunStatus.FAILED,
-                "reconnect_required: Gmail access expired. Reconnect Gmail.",
-            )
-            async with session_factory() as s:
-                await s.execute(update(User).where(User.id == user_id).values(needs_reconnect=True))
-                await s.commit()
+            if ref is None:
+                error = "mail_not_connected: This workspace has no mailbox. Connect one."
+            elif not has_tokens:
+                error = f"mail_not_connected: {label} is disconnected. Reconnect {label}."
+            else:
+                error = f"reconnect_required: {label} access expired. Reconnect {label}."
+                async with session_factory() as s:
+                    await s.execute(
+                        update(MailConnection)
+                        .where(MailConnection.id == ref.id)
+                        .values(needs_reconnect=True)
+                    )
+                    await s.commit()
+            status = RunStatus.FAILED
         except BudgetExceeded as e:
             status, error = RunStatus.FAILED, f"budget_exceeded: {e}"
         except LLMError as e:
@@ -128,7 +141,7 @@ async def execute_run(
                 "agent_stuck: The agent could not finish this step. Try again, or rephrase.",
             )
         except MailboxError as e:
-            status, error = RunStatus.FAILED, f"mail_error: Gmail could not be read ({e})."
+            status, error = RunStatus.FAILED, f"mail_error: {label} could not be read ({e})."
         except Exception as e:  # noqa: BLE001 - the worker must survive any run
             logger.exception("run %s crashed", run_id)
             status, error = RunStatus.FAILED, f"internal_error: {type(e).__name__}"
@@ -142,7 +155,9 @@ async def execute_run(
 
     async with session_factory() as s:
         run = await s.get(Run, run_id)
-        assert run is not None
+        if run is None:  # the workspace was deleted meanwhile (a cancelled build)
+            logger.info("run %s was deleted before it finished", run_id)
+            return
         run.status = status
         run.summary = summary
         run.error = error
@@ -162,17 +177,23 @@ async def execute_run(
     )
 
 
-async def count_mailboxes(mailbox_factory=gmail_for, session_factory=SessionLocal) -> int:
-    """Store missing per-day received-message counts. Returns how many days were stored."""
+async def count_mailboxes(mailbox_factory=mailbox_for, session_factory=SessionLocal) -> int:
+    """Store missing per-day received-message counts. Returns how many days were stored.
+
+    A user's count is the sum over their distinct mailboxes (two workspaces reading the
+    same account count it once). If one mailbox fails, that user's days wait for the
+    next hour, so a day is never stored half counted."""
     async with session_factory() as s:
         due = await mailbox_stats.missing_days(s)
     stored = 0
-    for user_id, days in due:
-        mailbox = mailbox_factory(user_id)
+    for user_id, refs, days in due:
+        boxes = [mailbox_factory(ref) for ref in refs]
         try:
             for day in days:
                 start, end = mailbox_stats.day_bounds(day)
-                count = await mailbox.count_received(start, end)
+                count = 0
+                for box in boxes:
+                    count += await box.count_received(start, end)
                 async with session_factory() as s:
                     await mailbox_stats.save_count(s, user_id, day, count)
                     await s.commit()
@@ -180,19 +201,22 @@ async def count_mailboxes(mailbox_factory=gmail_for, session_factory=SessionLoca
         except MailboxError as e:  # includes ReconnectRequired: try again next hour
             logger.warning("mailbox count failed user=%s (%s)", user_id, type(e).__name__)
         finally:
-            aclose = getattr(mailbox, "aclose", None)
-            if aclose:
-                await aclose()
+            for box in boxes:
+                aclose = getattr(box, "aclose", None)
+                if aclose:
+                    await aclose()
     return stored
 
 
 class Worker:
     def __init__(self) -> None:
         self.tasks: set[asyncio.Task] = set()
+        self.running: dict[uuid.UUID, asyncio.Task] = {}  # run id → its task
         self.stopping = asyncio.Event()
         self.last_schedule = 0.0
         self.last_mail_count = -3600.0
         self.counting: asyncio.Task | None = None
+        self.eval_task: asyncio.Task | None = None
 
     def start_mailbox_count(self) -> None:
         """Hourly, in the background, so a large inbox never delays claiming runs."""
@@ -229,6 +253,34 @@ class Worker:
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
 
+    async def claim_eval(self) -> None:
+        """Start the next queued eval (/admin/evals) unless one is running."""
+        if self.eval_task is not None and not self.eval_task.done():
+            return
+        async with SessionLocal() as s:
+            run = await evals.claim_next(s)
+            await s.commit()
+        if run is not None:
+            logger.info("claimed eval %s", run.id)
+            self.eval_task = asyncio.create_task(evals.spawn(run.id, session_factory=SessionLocal))
+
+    async def stop_deleted_runs(self, session_factory=SessionLocal) -> int:
+        """Stop runs whose row is gone: their workspace was deleted (the user cancelled a
+        build, or deleted a workspace mid-run), so finishing would only spend money on a
+        workspace nobody can see. Checked every tick (2 s). Returns how many stopped."""
+        live = [r for r, t in self.running.items() if not t.done()]
+        if not live:
+            return 0
+        async with session_factory() as s:
+            kept = set(await s.scalars(select(Run.id).where(Run.id.in_(live))))
+        stopped = 0
+        for run_id in live:
+            if run_id not in kept:
+                logger.info("run %s was deleted, stopping it", run_id)
+                self.running[run_id].cancel()
+                stopped += 1
+        return stopped
+
     async def claim(self) -> uuid.UUID | None:
         async with SessionLocal() as s:
             run = await runs.claim_next(s)
@@ -239,6 +291,7 @@ class Worker:
         async with SessionLocal() as s:
             n = await runs.fail_stale_running(s)
             await demo.fail_stale(s)
+            await evals.fail_stale(s)
             await s.commit()
         if n:
             logger.info("marked %s interrupted runs as failed", n)
@@ -257,6 +310,7 @@ class Worker:
                     self.last_mail_count = loop.time()
                     self.start_mailbox_count()
                 await self.claim_seed()
+                await self.claim_eval()
                 while len(self.tasks) < settings.WORKER_CONCURRENCY:
                     run_id = await self.claim()
                     if run_id is None:
@@ -264,13 +318,19 @@ class Worker:
                     logger.info("claimed run %s", run_id)
                     task = asyncio.create_task(execute_run(run_id))
                     self.tasks.add(task)
+                    self.running[run_id] = task
                     task.add_done_callback(self.tasks.discard)
+                    task.add_done_callback(lambda _t, r=run_id: self.running.pop(r, None))
+                await self.stop_deleted_runs()
             except Exception:  # noqa: BLE001
                 logger.exception("worker tick failed")
             try:
                 await asyncio.wait_for(self.stopping.wait(), timeout=2)
             except TimeoutError:
                 pass
+        if self.eval_task is not None and not self.eval_task.done():
+            self.eval_task.cancel()  # stops the eval process; marked failed on restart
+            await asyncio.gather(self.eval_task, return_exceptions=True)
         if self.tasks:
             logger.info("waiting for %s running runs", len(self.tasks))
             await asyncio.gather(*self.tasks, return_exceptions=True)

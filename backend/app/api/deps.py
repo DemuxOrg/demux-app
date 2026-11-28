@@ -2,8 +2,8 @@
 
 `get_current_user` resolves the better-auth session cookie (set by the Next.js login
 pages) to a verified user. With `ENV=test` and no cookie, it falls back to a fixed dev
-user (`dev@demux.local`, with a connected Gmail) so the test suite can call the API
-without signing in. That stub exists only in tests.
+user (`dev@demux.local`, created with a Gmail connected for its next workspace) so the
+test suite can call the API without signing in. That stub exists only in tests.
 
 `get_entitled_user` guards the app itself (workspaces): a signed-in user without a
 subscription, trial or free access gets 402 `subscription_required` (see
@@ -13,9 +13,13 @@ app/services/access.py). `/me` stays open so the frontend can show why.
 a signed-in non-admin gets the same 404 as an unknown URL, so the routes stay invisible.
 Each admin request is written to `admin_audit`.
 
+`WorkspaceId` reads a `{workspace_id}` path segment, which is the workspace's UUID or
+its `short_id` (the one in its URL), and gives the routes the UUID.
+
 `get_stripe` is the read-only Stripe client, or None when STRIPE_SECRET_KEY is unset.
 """
 
+import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated
 
@@ -30,8 +34,9 @@ from app.billing.stripe_api import StripeClient
 from app.core.config import Env, settings
 from app.core.errors import PaymentRequiredError, UnauthorizedError
 from app.db.session import get_session
+from app.models.connection import MailConnection, MailProvider
 from app.models.user import User
-from app.services import access, admin_audit
+from app.services import access, admin_audit, workspaces
 
 DEV_USER_EMAIL = "dev@demux.local"
 
@@ -48,13 +53,18 @@ async def get_current_user(request: Request, session: SessionDep) -> User:
     if settings.ENV == Env.TEST:
         user = await session.scalar(select(User).where(User.email == DEV_USER_EMAIL))
         if user is None:
-            user = User(
-                email=DEV_USER_EMAIL,
-                email_verified=True,
-                gmail_email=DEV_USER_EMAIL,
-                refresh_token_enc=encrypt("test-refresh-token"),
-            )
+            user = User(email=DEV_USER_EMAIL, email_verified=True)
             session.add(user)
+            await session.flush()
+            session.add(
+                MailConnection(
+                    user_id=user.id,
+                    provider=MailProvider.GMAIL,
+                    email=DEV_USER_EMAIL,
+                    account_id="dev",
+                    refresh_token_enc=encrypt("test-refresh-token"),
+                )
+            )
             await session.flush()
         return user
     raise UnauthorizedError("Sign in required.")
@@ -72,6 +82,13 @@ async def get_entitled_user(user: CurrentUser, session: SessionDep) -> User:
 
 
 EntitledUser = Annotated[User, Depends(get_entitled_user)]
+
+
+async def get_workspace_id(workspace_id: str, session: SessionDep, user: CurrentUser) -> uuid.UUID:
+    return await workspaces.resolve_ref(session, user.id, workspace_id)
+
+
+WorkspaceId = Annotated[uuid.UUID, Depends(get_workspace_id)]
 
 
 def is_admin(user: User) -> bool:
