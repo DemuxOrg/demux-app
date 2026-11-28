@@ -10,7 +10,7 @@ import {
   Card,
   Empty,
   ErrorNote,
-  GmailPill,
+  MailPill,
   Loading,
   PageHeader,
   longDate,
@@ -42,12 +42,12 @@ const COLUMNS: { key: Key; label: string; numeric?: boolean }[] = [
   { key: "cost_7d", label: "Cost 7d", numeric: true },
   { key: "cost_30d", label: "Cost 30d", numeric: true },
   { key: "access", label: "Access" },
-  { key: "needs_reconnect", label: "Gmail" },
+  { key: "needs_reconnect", label: "Mail" },
 ];
 
 function value(u: AdminUserRow, key: Key): number | string {
   if (key === "needs_reconnect")
-    return u.needs_reconnect ? 2 : u.gmail_connected ? 1 : 0;
+    return u.needs_reconnect ? 2 : u.mail_connected ? 1 : 0;
   const v = u[key];
   if (v == null) return -1;
   if (key === "created_at" || key === "last_active_at")
@@ -182,9 +182,10 @@ export default function AdminUsersPage() {
                         <AccessPill access={u.access} />
                       </td>
                       <td>
-                        <GmailPill
-                          connected={u.gmail_connected}
+                        <MailPill
+                          connected={u.mail_connected}
                           needsReconnect={u.needs_reconnect}
+                          providers={u.mail_providers}
                         />
                       </td>
                     </tr>

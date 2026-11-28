@@ -307,15 +307,30 @@ export function statusTone(status: string): Tone {
   return "neutral";
 }
 
-export function GmailPill({
+const PROVIDER_LABEL: Record<string, string> = {
+  gmail: "Gmail",
+  outlook: "Outlook",
+};
+
+/** A user's mail state: the providers of their connected inboxes, never addresses. */
+export function MailPill({
   connected,
   needsReconnect,
+  providers,
 }: {
   connected: boolean;
   needsReconnect: boolean;
+  providers: string[];
 }) {
   if (needsReconnect) return <Pill tone="warning">Needs reconnect</Pill>;
-  if (connected) return <Pill tone="success">Connected</Pill>;
+  if (connected)
+    return (
+      <Pill tone="success">
+        {[...new Set(providers)]
+          .map((p) => PROVIDER_LABEL[p] ?? p)
+          .join(" + ") || "Connected"}
+      </Pill>
+    );
   return <Pill tone="neutral">Not connected</Pill>;
 }
 

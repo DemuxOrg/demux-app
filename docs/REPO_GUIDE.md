@@ -109,11 +109,14 @@ HTTP request
 | `db/session.py` | The async engine and `get_session` (commit on success, rollback on error). |
 | `models/user.py`, `models/workspace.py` | Table definitions. `models/__init__.py` registers them so Alembic sees them. |
 | `schemas/workspace.py` | Pydantic request/response shapes (`WorkspaceCreate`, `WorkspaceRead`). API boundary only. |
-| `services/workspaces.py` | list / create / get / delete workspaces, and the **max 2 per user** rule. |
+| `services/workspaces.py` | list / create / get / delete workspaces, the **max 2 per user** rule, and each workspace's own inbox (attached at create). |
 | `services/users.py` | The user's first and last name (`PATCH /me`, from the profile page). |
 | `api/deps.py` | `get_current_user`: resolves the better-auth session cookie to a verified user (dev user with Gmail in `ENV=test`). `get_entitled_user`: 402 without access. `get_stripe`: the Stripe client. |
-| `api/routes/auth.py` | Gmail connection (`/auth/google/login?next=` → Google → `/callback`, needs a signed-in user, returns to the page it started from) and `GET` / `PATCH /me`. |
-| `auth/session.py`, `auth/google.py` | Session-cookie lookup in `auth_sessions`; Gmail OAuth, encrypted tokens, refresh. |
+| `api/routes/auth.py` | Mail connections: `/auth/{google,microsoft}/login?next=` (→ the provider → `/callback`, needs a signed-in user, returns to the page it started from; `&workspace=<id>` reconnects that workspace's inbox, same account only), `GET` / `PATCH /me` (with the user's inboxes) and `DELETE /me/mailboxes/{id}`. |
+| `auth/session.py` | Session-cookie lookup in `auth_sessions`, OAuth state. |
+| `auth/google.py`, `auth/microsoft.py`, `auth/oauth.py`, `auth/tokens.py` | Gmail and Outlook OAuth (authorization URL, code exchange, refresh); the shared token set; `ConnectionTokenProvider`, a connection's fresh access token (Microsoft rotates refresh tokens). Setup: `docs/OUTLOOK_SETUP.md`. |
+| `models/connection.py`, `services/connections.py` | `mail_connections`: the one inbox (Gmail or Outlook) each workspace reads, its encrypted tokens; the one waiting for the user's next workspace; reconnect (same account), disconnect, `open_mailbox`. |
+| `mail/gmail.py`, `mail/outlook.py`, `mail/kql.py` | The two real mailboxes behind the `Mailbox` interface (`mail/base.py`): Gmail REST, Microsoft Graph; Gmail search syntax → KQL for Outlook. |
 | `models/auth.py` | Tables written by better-auth (sessions, password accounts, email codes); owned by Alembic. |
 | `api/routes/health.py` | `GET /api/v1/health` — runs `SELECT 1`, returns 503 if the DB is down. |
 | `api/routes/workspaces.py` | `GET/POST /api/v1/workspaces`, `GET/DELETE /api/v1/workspaces/{id}`. |
@@ -179,9 +182,9 @@ curl -X POST localhost:8000/api/v1/workspaces \
 | `src/app/api/auth/[...all]/route.ts`, `src/lib/auth.ts`, `src/lib/email.ts` | better-auth server (Postgres, email OTP) and the SMTP sender. |
 | `src/app/(app)/layout.tsx` + `components/shell/` | The signed-in shell (the `(app)` route group adds no URL segment): the Notion-like sidebar (Create workspace, the workspace list, the account menu, Log out) and the `me` + workspace list it shares with pages through `useShell()`. `WorkspacesLanding.tsx` is `/workspaces`, the list of workspaces where sign-in lands. |
 | `src/app/(app)/workspaces/page.tsx` | `/workspaces` — where sign-in lands: opens the last workspace, else Create. |
-| `src/app/(app)/workspaces/new/page.tsx` + `components/home/` | `/workspaces/new` — connect Gmail if needed, then "Hello, first name" and the prompt card. |
-| `src/app/(app)/profile/page.tsx` + `components/profile/` | `/profile` — edit first and last name (`PATCH /me`), see the sign-in email, connect or switch Gmail. |
-| `src/lib/gmail.ts` | Sending the user to Google to connect Gmail and reading the result when they come back. |
+| `src/app/(app)/workspaces/new/page.tsx` + `components/home/` | `/workspaces/new` — connect this workspace's inbox (Gmail or Outlook), then "Hello, first name" and the prompt card. |
+| `src/app/(app)/profile/page.tsx` + `components/profile/` | `/profile` — edit first and last name (`PATCH /me`), see the sign-in email, reconnect or disconnect each workspace's inbox. |
+| `src/lib/mail.ts`, `components/brand/ProviderMark.tsx` | Sending the user to Google or Microsoft to connect (or reconnect) an inbox and reading the result when they come back; the provider marks. |
 | `src/app/(app)/workspaces/[id]/page.tsx` | `/workspaces/<id>` — server wrapper that reads the id and renders the client component below. |
 | `src/components/WorkspaceDetail.tsx` + `components/workspace/` | Workspace view: build progress and the generated app in a sandboxed iframe (the chat drawer is hidden for the MVP). |
 | `src/components/ui/`, `brand/`, `motion/` | Buttons, fields, spinner; the logo; calm view transitions. |

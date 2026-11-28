@@ -21,12 +21,11 @@ from sqlalchemy import select
 from app.agent import flows
 from app.agent.context import MemoryPersister, RunContext, WorkspaceState
 from app.agent.llm import OpenAICompatibleLLM
-from app.auth.google import UserTokenProvider
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.mail.fake import TimeBoxedMailbox
-from app.mail.gmail import GmailMailbox
 from app.models.workspace import Workspace
+from app.services import connections
 from eval.agent.runner import RUNS
 from eval.agent.scoring import records
 
@@ -86,8 +85,12 @@ async def replay(workspace_id: str, days: int) -> Path:
         ws = await s.scalar(select(Workspace).where(Workspace.id == uuid.UUID(workspace_id)))
         if ws is None:
             raise SystemExit("workspace not found")
-        prompt, user_id = ws.prompt, ws.user_id
-    gmail = GmailMailbox(UserTokenProvider(SessionLocal, user_id))
+        prompt = ws.prompt
+        conn = await connections.for_workspace(s, ws.user_id, ws.id)
+        if conn is None:
+            raise SystemExit("workspace has no mailbox connected")
+        ref = connections.ConnectionRef(conn.id, conn.provider)
+    gmail = connections.open_mailbox(ref, SessionLocal)  # its Gmail or Outlook
     llm = OpenAICompatibleLLM()
     today = datetime.now(UTC)
     log: list[dict[str, Any]] = []

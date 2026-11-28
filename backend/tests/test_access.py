@@ -22,6 +22,7 @@ from app.main import app
 from app.models import AccessGrant, BillingCustomer, Workspace, WorkspaceStatus
 from app.services import access, runs
 from app.services.access import AccessStatus
+from tests.helpers import add_mailbox
 
 WHSEC = "whsec_test_secret"
 INTERNAL = "internal-test-secret"
@@ -388,6 +389,7 @@ async def test_syncs_pause_for_users_without_access(session, dev_user, no_access
     )
     session.add(ws)
     await session.flush()
+    await add_mailbox(session, dev_user.id, workspace_id=ws.id)
     assert await runs.workspaces_due_for_sync(session, 10) == []
     session.add(AccessGrant(email=dev_user.email))
     await session.flush()

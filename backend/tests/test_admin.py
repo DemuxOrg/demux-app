@@ -48,8 +48,8 @@ ALLOWED_FIELDS = {
     "date", "key", "p50_usd", "p95_usd", "finished", "failed",
     # users
     "id", "email", "name", "created_at", "last_active_at", "emails_processed",
-    "emails_received_per_day", "cost_7d", "cost_30d", "cost_total", "gmail_connected",
-    "needs_reconnect", "user", "mailbox_daily", "count",
+    "emails_received_per_day", "cost_7d", "cost_30d", "cost_total", "mail_connected",
+    "needs_reconnect", "mail_providers", "user", "mailbox_daily", "count",
     # workspaces and runs
     "user_id", "prompt", "status", "last_synced_at", "record_count", "emails_per_day", "runs",
     "kind", "duration_s", "error_code", "run_id", "text", "workspace", "owner_email",

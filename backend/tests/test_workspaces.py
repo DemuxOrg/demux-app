@@ -6,10 +6,11 @@ import uuid
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.auth.crypto import encrypt
 from app.core.errors import ConflictError
 from app.models import Run, RunStatus, Snapshot, User, Workspace
+from app.services import connections
 from app.services.workspaces import MAX_WORKSPACES_PER_USER, create_workspace
+from tests.helpers import add_mailbox
 
 URL = "/api/v1/workspaces"
 BODY = {"prompt": "Track invoices from my email"}
@@ -38,9 +39,11 @@ async def test_create_list_get_rename_delete(client):
     assert (await client.get(f"{URL}/{workspace['id']}")).status_code == 404
 
 
-async def test_workspace_limit_returns_409(client):
+async def test_workspace_limit_returns_409(client, session, dev_user):
     assert (await client.post(URL, json=BODY)).status_code == 201
+    await add_mailbox(session, dev_user.id)  # each workspace reads its own mailbox
     assert (await client.post(URL, json=BODY)).status_code == 201
+    await add_mailbox(session, dev_user.id)
     third = await client.post(URL, json=BODY)
     assert third.status_code == 409
     assert third.json()["error"]["code"] == "conflict"
@@ -132,14 +135,14 @@ async def test_app_shell_is_revalidated_with_its_etag(client):
     assert other.headers["etag"] != etag
 
 
-async def test_concurrent_creates_respect_the_limit(engine):
+async def test_concurrent_creates_respect_the_limit(engine, monkeypatch):
     """Parallel requests each in their own transaction (committed data, cleaned up)."""
+    # No mailbox needed (as with the dev sample mailbox): only the limit is under test.
+    monkeypatch.setattr(connections, "sample_mailbox", lambda: True)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     email = f"race-{uuid.uuid4().hex[:8]}@demux.local"
     async with factory() as s:
-        user = User(
-            email=email, email_verified=True, gmail_email=email, refresh_token_enc=encrypt("t")
-        )
+        user = User(email=email, email_verified=True)
         s.add(user)
         await s.commit()
     go = asyncio.Event()

@@ -32,22 +32,27 @@ async def _mailbox(spec: str, now: datetime | None):
         from app.mail.fake import FakeMailbox
 
         return FakeMailbox.from_file(arg, now=now)
-    if kind == "gmail":
+    if kind in ("gmail", "mail"):
+        # A connected mailbox (Gmail or Outlook) by its address, e.g. mail:me@outlook.com.
         from sqlalchemy import select
 
-        from app.auth.google import UserTokenProvider
         from app.db.session import SessionLocal
         from app.mail.fake import TimeBoxedMailbox
-        from app.mail.gmail import GmailMailbox
-        from app.models.user import User
+        from app.models.connection import MailConnection
+        from app.services import connections
 
         async with SessionLocal() as s:
-            user = await s.scalar(select(User).where(User.email == arg))
-        if user is None:
-            sys.exit(f"no signed-in user {arg!r}")
-        box = GmailMailbox(UserTokenProvider(SessionLocal, user.id))
+            conn = await s.scalar(
+                select(MailConnection)
+                .where(MailConnection.email == arg, MailConnection.refresh_token_enc.is_not(None))
+                .order_by(MailConnection.updated_at.desc())
+                .limit(1)
+            )
+        if conn is None:
+            sys.exit(f"no connected mailbox {arg!r}")
+        box = connections.open_mailbox(connections.ConnectionRef(conn.id, conn.provider))
         return TimeBoxedMailbox(box, now) if now else box
-    sys.exit("--mailbox must be fake:<path> or gmail:<email>")
+    sys.exit("--mailbox must be fake:<path> or mail:<address> (Gmail or Outlook)")
 
 
 def write_preview(out: Path, state: WorkspaceState) -> None:

@@ -12,8 +12,11 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.agent.palettes import PaletteId
+from app.models.connection import MailConnection
 from app.models.run import RunKind, RunStatus
 from app.models.workspace import WorkspaceStatus
+
+MailProviderId = Literal["gmail", "outlook"]
 
 
 class AccessInfo(BaseModel):
@@ -24,14 +27,44 @@ class AccessInfo(BaseModel):
     subscribe_url: str | None = None  # "trial" / "none": where to subscribe
 
 
+class MailboxRead(BaseModel):
+    """A mail connection: the Gmail or Outlook one workspace reads."""
+
+    id: uuid.UUID
+    provider: MailProviderId
+    email: str  # the mailbox address, may differ from the login email
+    # None: connected on the create page, waiting for the user's next workspace.
+    workspace_id: uuid.UUID | None
+    workspace_name: str | None
+    connected: bool  # False once the user disconnected it (syncing paused)
+    needs_reconnect: bool  # the provider rejected the tokens: sign in again
+    created_at: datetime
+
+
+def mailbox_read(conn: MailConnection, workspace_name: str | None = None) -> MailboxRead:
+    return MailboxRead(
+        id=conn.id,
+        provider=conn.provider.value,
+        email=conn.email,
+        workspace_id=conn.workspace_id,
+        workspace_name=workspace_name,
+        connected=bool(conn.refresh_token_enc),
+        needs_reconnect=conn.needs_reconnect,
+        created_at=conn.created_at,
+    )
+
+
 class Me(BaseModel):
     email: str  # login email (better-auth)
     name: str
     first_name: str  # asked at sign-up; "" for accounts created before that
     last_name: str
-    gmail_email: str | None  # the connected Gmail, may differ from `email`
-    gmail_connected: bool
-    needs_reconnect: bool
+    # Every mailbox the user connected: one per workspace, plus (workspace_id None) the
+    # one waiting for their next workspace. Each workspace reads only its own.
+    mailboxes: list[MailboxRead]
+    mail_providers: list[MailProviderId]  # the ones this server can connect
+    # Dev only: a workspace created without a mailbox reads the sample (fake) mailbox.
+    sample_mailbox: bool = False
     is_admin: bool = False  # may open /admin
     access: AccessInfo  # "none": the app answers 402 and shows the subscribe screen
 
@@ -47,6 +80,9 @@ class MeUpdate(BaseModel):
 class WorkspaceCreate(BaseModel):
     prompt: str = Field(min_length=3, max_length=4000)
     name: str | None = Field(default=None, max_length=200)
+    # The mailbox it reads (one not used by a workspace yet). Default: the one waiting
+    # for the user's next workspace.
+    mailbox_id: uuid.UUID | None = None
 
 
 class WorkspaceRename(BaseModel):
@@ -136,6 +172,7 @@ class WorkspaceDetail(BaseModel):
     last_error: str | None
     can_undo: bool
     created_at: datetime
+    mailbox: MailboxRead | None = None  # None: no mailbox (dev sample mailbox)
 
 
 class AppDoc(BaseModel):

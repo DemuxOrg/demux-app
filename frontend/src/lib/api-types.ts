@@ -21,7 +21,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/auth/google/login": {
+    "/api/v1/auth/{provider_name}/login": {
         parameters: {
             query?: never;
             header?: never;
@@ -29,10 +29,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Google Login
-         * @description Start connecting Gmail. Needs a signed-in Demux user.
+         * Mail Login
+         * @description Start connecting Gmail (`google`) or Outlook (`microsoft`). Needs a signed-in user.
          */
-        get: operations["google_login_api_v1_auth_google_login_get"];
+        get: operations["mail_login_api_v1_auth__provider_name__login_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -41,15 +41,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/auth/google/callback": {
+    "/api/v1/auth/{provider_name}/callback": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Google Callback */
-        get: operations["google_callback_api_v1_auth_google_callback_get"];
+        /** Mail Callback */
+        get: operations["mail_callback_api_v1_auth__provider_name__callback_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -76,7 +76,7 @@ export interface paths {
         patch: operations["update_me_api_v1_me_patch"];
         trace?: never;
     };
-    "/api/v1/me/gmail": {
+    "/api/v1/me/mailboxes/{mailbox_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -87,10 +87,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Disconnect Gmail
-         * @description Disconnect the signed-in user's Gmail. Their workspaces stay; syncing pauses.
+         * Disconnect Mailbox
+         * @description Disconnect one mailbox. Its workspace stays; syncing pauses until reconnected.
          */
-        delete: operations["disconnect_gmail_api_v1_me_gmail_delete"];
+        delete: operations["disconnect_mailbox_api_v1_me_mailboxes__mailbox_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -844,10 +844,12 @@ export interface components {
             cost_30d: number;
             /** Cost Total */
             cost_total: number;
-            /** Gmail Connected */
-            gmail_connected: boolean;
+            /** Mail Connected */
+            mail_connected: boolean;
             /** Needs Reconnect */
             needs_reconnect: boolean;
+            /** Mail Providers */
+            mail_providers: string[];
             /** Access */
             access: string;
         };
@@ -1383,6 +1385,37 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * MailboxRead
+         * @description A mail connection: the Gmail or Outlook one workspace reads.
+         */
+        MailboxRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "gmail" | "outlook";
+            /** Email */
+            email: string;
+            /** Workspace Id */
+            workspace_id: string | null;
+            /** Workspace Name */
+            workspace_name: string | null;
+            /** Connected */
+            connected: boolean;
+            /** Needs Reconnect */
+            needs_reconnect: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** Me */
         Me: {
             /** Email */
@@ -1393,12 +1426,15 @@ export interface components {
             first_name: string;
             /** Last Name */
             last_name: string;
-            /** Gmail Email */
-            gmail_email: string | null;
-            /** Gmail Connected */
-            gmail_connected: boolean;
-            /** Needs Reconnect */
-            needs_reconnect: boolean;
+            /** Mailboxes */
+            mailboxes: components["schemas"]["MailboxRead"][];
+            /** Mail Providers */
+            mail_providers: ("gmail" | "outlook")[];
+            /**
+             * Sample Mailbox
+             * @default false
+             */
+            sample_mailbox: boolean;
             /**
              * Is Admin
              * @default false
@@ -1586,6 +1622,8 @@ export interface components {
             prompt: string;
             /** Name */
             name?: string | null;
+            /** Mailbox Id */
+            mailbox_id?: string | null;
         };
         /** WorkspaceDetail */
         WorkspaceDetail: {
@@ -1626,6 +1664,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            mailbox?: components["schemas"]["MailboxRead"] | null;
         };
         /** WorkspaceRename */
         WorkspaceRename: {
@@ -1692,13 +1731,16 @@ export interface operations {
             };
         };
     };
-    google_login_api_v1_auth_google_login_get: {
+    mail_login_api_v1_auth__provider_name__login_get: {
         parameters: {
             query?: {
                 next?: string;
+                workspace?: string | null;
             };
             header?: never;
-            path?: never;
+            path: {
+                provider_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1723,7 +1765,7 @@ export interface operations {
             };
         };
     };
-    google_callback_api_v1_auth_google_callback_get: {
+    mail_callback_api_v1_auth__provider_name__callback_get: {
         parameters: {
             query?: {
                 code?: string | null;
@@ -1731,7 +1773,9 @@ export interface operations {
                 error?: string | null;
             };
             header?: never;
-            path?: never;
+            path: {
+                provider_name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1809,11 +1853,13 @@ export interface operations {
             };
         };
     };
-    disconnect_gmail_api_v1_me_gmail_delete: {
+    disconnect_mailbox_api_v1_me_mailboxes__mailbox_id__delete: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                mailbox_id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1825,6 +1871,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
