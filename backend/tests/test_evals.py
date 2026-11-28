@@ -15,7 +15,7 @@ from app.models.eval import EvalRun, EvalRunStatus
 from app.models.usage import LLMCall
 from app.services import evals
 from eval.agent.runner import EvalPersister, code_version, git_head
-from tests.helpers import FIXTURES, GOOD_APP, SMALL_MAILBOX, PhaseLLM, dt
+from tests.helpers import FIXTURES, GOOD_STUDIO_ANSWER, SMALL_MAILBOX, PhaseLLM, dt
 
 ROOT = FIXTURES / "eval_scenarios"
 
@@ -24,26 +24,6 @@ DESIGN = [
     [("search_mail", {"query": "order"})],
     [
         ("write_guide", {"text": GUIDE}),
-        (
-            "propose_views",
-            {
-                "options": [
-                    {
-                        "block": "DataTable",
-                        "title": "Orders",
-                        "description": "all",
-                        "recommended": True,
-                    },
-                    {
-                        "block": "Board",
-                        "title": "By status",
-                        "description": "status",
-                        "recommended": False,
-                    },
-                ],
-                "primary": 0,
-            },
-        ),
         ("set_queries", {"queries": ["order"]}),
     ],
     [("finish", {"summary": "Tracks orders."})],
@@ -74,8 +54,8 @@ def save_orders(messages):
 
 
 def llm():
-    app = [[("write_app", {"html": GOOD_APP})], [("finish", {"summary": "table"})]]
-    return PhaseLLM(design=DESIGN, process=[save_orders], app=app)
+    # The interface designer answers with the app's JSX (no tools), as in a real build.
+    return PhaseLLM(design=DESIGN, process=[save_orders], app=[GOOD_STUDIO_ANSWER])
 
 
 @pytest.fixture
@@ -105,7 +85,7 @@ async def test_queue_run_and_read_an_eval(
     await session.refresh(run)
     assert run.status == EvalRunStatus.DONE, run.error
     assert run.progress_done == 1 and run.suite_hash and run.agent_hash
-    # 3/3 groups cited, 3 asks fully covered (GOOD_APP shows every value), every
+    # 3/3 groups cited, 3 asks fully covered (the studio app shows every value), every
     # correctness check passes, no question asked on a clear prompt: 100.
     assert run.score == 100.0, run.report["results"][0]["parts"]
     assert run.parts == {
@@ -160,7 +140,9 @@ async def test_scripted_user_answers_the_build_questions():
         state=WorkspaceState(prompt="x"), mailbox=box, persister=p, run_id="r", now=box.now
     )
     q = {"question": "Which orders?", "options": ["Both", "Paid ones only"], "recommended": 0}
-    out = await tools._ask_user(ctx, {"questions": [q]})
+    sent = await tools._ask_user(ctx, {"questions": [q]})
+    assert sent.result["ok"] is True  # ask_user returns at once; get_answers collects
+    out = await tools._get_answers(ctx, {})
     assert out.result["answers"][0] == {
         "question": "Which orders?",
         "answer": "Paid ones only",
