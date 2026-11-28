@@ -41,6 +41,11 @@ export type AdminAccessState = S["AdminAccessState"];
 export type AdminGrant = S["AdminGrant"];
 export type AdminGrantCreate = S["AdminGrantCreate"];
 export type AdminCustomer = S["AdminCustomer"];
+export type EvalsState = S["EvalsState"];
+export type EvalRunRow = S["EvalRunRow"];
+export type EvalRunDetail = S["EvalRunDetail"];
+export type EvalScenarioResult = S["EvalScenarioResult"];
+export type EvalParts = S["EvalParts"];
 export type AdminRange = 7 | 30 | 90;
 
 export const API_URL =
@@ -163,6 +168,11 @@ export const adminApi = {
   revokeAccess: (id: string) =>
     post<AdminGrant>(`/admin/access/grants/${id}/revoke`),
   syncStripe: () => post<{ synced: number }>("/admin/access/stripe-sync"),
+  evals: () => request<EvalsState>("/admin/evals"),
+  evalRun: (id: string) => request<EvalRunDetail>(`/admin/evals/${id}`),
+  createEval: (repeats: number, scenario_ids: string[]) =>
+    post<EvalRunRow>("/admin/evals", { repeats, scenario_ids }),
+  cancelEval: (id: string) => post<EvalRunRow>(`/admin/evals/${id}/cancel`),
 };
 
 /** The app answers 402 to a signed-in user without a subscription, trial or free access. */
