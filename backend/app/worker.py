@@ -126,7 +126,11 @@ async def execute_run(
                 async with session_factory() as s:
                     await s.execute(
                         update(MailConnection)
-                        .where(MailConnection.id == ref.id)
+                        # Not once the user disconnected it meanwhile.
+                        .where(
+                            MailConnection.id == ref.id,
+                            MailConnection.refresh_token_enc.is_not(None),
+                        )
                         .values(needs_reconnect=True)
                     )
                     await s.commit()

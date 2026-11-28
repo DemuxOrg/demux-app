@@ -455,3 +455,86 @@ async def test_existing_workspaces_keep_reading_after_reconnect_needed(session, 
         select(MailConnection).where(MailConnection.user_id == dev_user.id)
     )
     assert len(list(rows)) == 3  # two workspaces' + the waiting one
+
+
+async def _disconnect_meanwhile(session, conn_id):
+    """What DELETE /me/mailboxes/{id} does, from another request, mid-refresh."""
+    from sqlalchemy import update
+
+    await session.execute(
+        update(MailConnection)
+        .where(MailConnection.id == conn_id)
+        .values(access_token_enc=None, refresh_token_enc=None, token_expires_at=None)
+    )
+
+
+@pytest.mark.parametrize("provider", [MailProvider.GMAIL, MailProvider.OUTLOOK])
+async def test_a_refresh_never_undoes_a_disconnect(
+    session, session_factory, dev_user, monkeypatch, provider
+):
+    conn = await _expired(session, dev_user.id, provider)
+
+    async def refresh(token):
+        await _disconnect_meanwhile(session, conn.id)
+        return TokenSet("acc-2", "ref-2", LATER)  # Microsoft rotates the refresh token
+
+    monkeypatch.setattr(google, "refresh_access_token", refresh)
+    monkeypatch.setattr(microsoft, "refresh_access_token", refresh)
+    with pytest.raises(ReconnectRequired):
+        await ConnectionTokenProvider(session_factory, conn.id).get()
+    row = (
+        await session.execute(
+            select(
+                MailConnection.refresh_token_enc,
+                MailConnection.access_token_enc,
+                MailConnection.needs_reconnect,
+            ).where(MailConnection.id == conn.id)
+        )
+    ).one()
+    assert row == (None, None, False)
+    assert not connections.usable(
+        await session.get(MailConnection, conn.id, populate_existing=True)
+    )
+
+
+async def test_a_rejected_refresh_after_a_disconnect_leaves_it_disconnected(
+    session, session_factory, dev_user, monkeypatch
+):
+    conn = await _expired(session, dev_user.id, MailProvider.OUTLOOK)
+
+    async def refresh(token):
+        await _disconnect_meanwhile(session, conn.id)
+        raise ReconnectRequired("invalid_grant")
+
+    monkeypatch.setattr(microsoft, "refresh_access_token", refresh)
+    with pytest.raises(ReconnectRequired):
+        await ConnectionTokenProvider(session_factory, conn.id).get()
+    assert (
+        await session.scalar(
+            select(MailConnection.needs_reconnect).where(MailConnection.id == conn.id)
+        )
+        is False
+    )
+
+
+async def test_a_refresh_racing_another_refresh_still_returns_a_token(
+    session, session_factory, dev_user, monkeypatch
+):
+    conn = await _expired(session, dev_user.id, MailProvider.OUTLOOK)
+
+    async def refresh(token):
+        from sqlalchemy import update
+
+        await session.execute(
+            update(MailConnection)
+            .where(MailConnection.id == conn.id)
+            .values(refresh_token_enc=encrypt("ref-other"))
+        )
+        return TokenSet("acc-2", "ref-2", LATER)
+
+    monkeypatch.setattr(microsoft, "refresh_access_token", refresh)
+    assert await ConnectionTokenProvider(session_factory, conn.id).get() == "acc-2"
+    stored = await session.scalar(
+        select(MailConnection.refresh_token_enc).where(MailConnection.id == conn.id)
+    )
+    assert decrypt(stored) == "ref-other"
