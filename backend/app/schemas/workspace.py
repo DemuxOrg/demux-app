@@ -91,6 +91,7 @@ class WorkspaceRename(BaseModel):
 
 class WorkspaceSummary(BaseModel):
     id: uuid.UUID
+    short_id: str  # the id in its URL: /workspaces/<name>-<short_id>
     name: str
     prompt: str
     status: WorkspaceStatus
@@ -159,6 +160,7 @@ class ActiveRun(BaseModel):
 
 class WorkspaceDetail(BaseModel):
     id: uuid.UUID
+    short_id: str
     name: str
     prompt: str
     status: WorkspaceStatus

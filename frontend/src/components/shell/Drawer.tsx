@@ -16,6 +16,7 @@ import { Spinner } from "@/components/ui/Spinner";
 import type { WorkspaceSummary } from "@/lib/api";
 import { AccountMenu } from "./AccountMenu";
 import { DRAWER_ID, MAX_WORKSPACES, useShell } from "./AppShell";
+import { workspacePath } from "@/lib/workspaceUrl";
 
 /** Stagger position of a sidebar row (`--i`, read by `dmx-drawer-item`). */
 const step = (i: number) => ({ "--i": i }) as CSSProperties;
@@ -179,7 +180,7 @@ function WorkspaceList({
                 <li key={w.id}>
                   <WorkspaceRow
                     w={w}
-                    active={pathname === `/workspaces/${w.id}`}
+                    active={pathname === workspacePath(w)}
                     onNavigate={onNavigate}
                   />
                 </li>
@@ -210,7 +211,7 @@ function WorkspaceRow({
   const failed = label === "Failed";
   return (
     <Link
-      href={`/workspaces/${w.id}`}
+      href={workspacePath(w)}
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       title={w.name}

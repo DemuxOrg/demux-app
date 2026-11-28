@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * Workspace view (`/workspaces/[id]`, theme.md §8.3–8.4).
+ * Workspace view (`/workspaces/<name>-<short_id>`, theme.md §8.3–8.4). `id` is the
+ * short id (or an old link's UUID); the API takes either.
  *
  * Lives in the app shell: the sidebar holds navigation and the account (no back button,
  * no avatar here).
@@ -48,6 +49,8 @@ import { PROVIDERS, readable, reconnectUrl, useMailReturn } from "@/lib/mail";
 import { saveDraftPrompt } from "@/lib/draft";
 import { useRecordDrip, type Data } from "@/lib/useRecordDrip";
 import { useWorkspace } from "@/lib/useWorkspace";
+import { useCanonicalWorkspaceUrl } from "@/lib/useCanonicalWorkspaceUrl";
+import { workspacePath } from "@/lib/workspaceUrl";
 
 // Only builds with an open question download it (theme.md §7.15).
 const QuestionMoments = dynamic(
@@ -69,7 +72,11 @@ export function WorkspaceDetail({ id }: { id: string }) {
   const [name, setName] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  useEffect(() => rememberWorkspace(id), [id]);
+  const wsId = ws?.id;
+  useEffect(() => {
+    if (wsId) rememberWorkspace(wsId);
+  }, [wsId]);
+  useCanonicalWorkspaceUrl(ws);
 
   // Keep the drawer's row (name, status dot) in step with this page.
   const status = ws?.status;
@@ -209,7 +216,7 @@ export function WorkspaceDetail({ id }: { id: string }) {
       return;
     try {
       await api.deleteWorkspace(id);
-      const others = workspaces?.some((w) => w.id !== id);
+      const others = workspaces?.some((w) => w.id !== ws?.id);
       await reloadList(); // the list no longer shows it
       router.push(others ? "/workspaces" : "/workspaces/new");
     } catch (e) {
@@ -442,7 +449,7 @@ export function WorkspaceDetail({ id }: { id: string }) {
                   <MoreMenu
                     onRename={startRename}
                     onDelete={remove}
-                    newTabHref={`/workspaces/${id}/app`}
+                    newTabHref={`${workspacePath(ws)}/app`}
                     header={<SyncStatus lastSyncedAt={ws.last_synced_at} />}
                   />
                 </>

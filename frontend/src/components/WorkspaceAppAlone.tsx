@@ -13,12 +13,15 @@ import { ButtonLink } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
 import { FloatingBanners } from "@/components/WorkspaceDetail";
 import { useWorkspace } from "@/lib/useWorkspace";
+import { useCanonicalWorkspaceUrl } from "@/lib/useCanonicalWorkspaceUrl";
+import { workspacePath } from "@/lib/workspaceUrl";
 
 export function WorkspaceAppAlone({ id }: { id: string }) {
   const { ws, app, data, shell, error } = useWorkspace(id);
   const [appError, setAppError] = useState<string | null>(null);
   const onAppError = useCallback((m: string | null) => setAppError(m), []);
-  const href = `/workspaces/${id}`;
+  const href = ws ? workspacePath(ws) : `/workspaces/${id}`;
+  useCanonicalWorkspaceUrl(ws, "/app");
 
   const name = ws?.name;
   useEffect(() => {

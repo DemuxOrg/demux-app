@@ -1632,6 +1632,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Short Id */
+            short_id: string;
             /** Name */
             name: string;
             /** Prompt */
@@ -1683,6 +1685,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Short Id */
+            short_id: string;
             /** Name */
             name: string;
             /** Prompt */

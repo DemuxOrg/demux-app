@@ -23,6 +23,7 @@ import {
   type WorkspaceSummary,
 } from "@/lib/api";
 import { lastWorkspace, MAX_WORKSPACES, useShell } from "./AppShell";
+import { workspacePath } from "@/lib/workspaceUrl";
 
 const noSubscribe = () => () => {};
 
@@ -118,7 +119,7 @@ function WorkspaceCard({
 
   return (
     <Link
-      href={`/workspaces/${w.id}`}
+      href={workspacePath(w)}
       onPointerEnter={warm}
       onFocus={warm}
       onTouchStart={warm}
