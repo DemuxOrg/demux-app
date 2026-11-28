@@ -119,7 +119,7 @@ HTTP request
 | `mail/gmail.py`, `mail/outlook.py`, `mail/kql.py` | The two real mailboxes behind the `Mailbox` interface (`mail/base.py`): Gmail REST, Microsoft Graph; Gmail search syntax → KQL for Outlook. |
 | `models/auth.py` | Tables written by better-auth (sessions, password accounts, email codes); owned by Alembic. |
 | `api/routes/health.py` | `GET /api/v1/health` — runs `SELECT 1`, returns 503 if the DB is down. |
-| `api/routes/workspaces.py` | `GET/POST /api/v1/workspaces`, `GET/DELETE /api/v1/workspaces/{id}`. |
+| `api/routes/workspaces.py` | `GET/POST /api/v1/workspaces`, `GET/DELETE /api/v1/workspaces/{id}` (`{id}` is the UUID or the workspace's `short_id`, resolved by `WorkspaceId` in `api/deps.py`). |
 | `api/routes/admin.py`, `services/admin.py`, `schemas/admin.py` | `/api/v1/admin`: usage overview, users, user and workspace detail, access (free-access grants, Stripe customers) (staff only, see CLAUDE.md § Admin). |
 | `services/access.py`, `models/access.py` | Who may sign up and use Demux: the access rule, free-access grants, `billing_customers` (see `docs/ACCESS.md`). |
 | `services/billing.py`, `billing/stripe_api.py` | Mirrors Stripe customers and subscriptions (read-only REST client, webhook signature check). |
@@ -185,7 +185,7 @@ curl -X POST localhost:8000/api/v1/workspaces \
 | `src/app/(app)/workspaces/new/page.tsx` + `components/home/` | `/workspaces/new` — connect this workspace's inbox (Gmail or Outlook), then "Hello, first name" and the prompt card. |
 | `src/app/(app)/profile/page.tsx` + `components/profile/` | `/profile` — edit first and last name (`PATCH /me`), see the sign-in email, reconnect or disconnect each workspace's inbox. |
 | `src/lib/mail.ts`, `components/brand/ProviderMark.tsx` | Sending the user to Google or Microsoft to connect (or reconnect) an inbox and reading the result when they come back; the provider marks. |
-| `src/app/(app)/workspaces/[id]/page.tsx` | `/workspaces/<id>` — server wrapper that reads the id and renders the client component below. |
+| `src/app/(app)/workspaces/[id]/page.tsx` | `/workspaces/<name>-<short_id>` (old UUID links still work) — server wrapper that reads the short id (`src/lib/workspaceUrl.ts`) and renders the client component below, which swaps a stale URL for the current one. |
 | `src/components/WorkspaceDetail.tsx` + `components/workspace/` | Workspace view: build progress and the generated app in a sandboxed iframe (the chat drawer is hidden for the MVP). |
 | `src/components/ui/`, `brand/`, `motion/` | Buttons, fields, spinner; the logo; calm view transitions. |
 | `src/lib/api.ts` | Typed `fetch` wrapper (`api.listWorkspaces()`, …). Sends cookies; throws `ApiError` built from the backend error format. |

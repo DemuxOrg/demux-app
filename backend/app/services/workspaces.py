@@ -84,6 +84,21 @@ async def create_workspace(
     return workspace
 
 
+async def resolve_ref(session: AsyncSession, user_id: uuid.UUID, ref: str) -> uuid.UUID:
+    """The workspace id a URL refers to: its UUID (older links) or its `short_id`.
+    Another user's short id is not found, like an unknown one."""
+    try:
+        return uuid.UUID(ref)
+    except ValueError:
+        pass
+    workspace_id = await session.scalar(
+        select(Workspace.id).where(Workspace.short_id == ref, Workspace.user_id == user_id)
+    )
+    if workspace_id is None:
+        raise NotFoundError("Workspace not found.")
+    return workspace_id
+
+
 async def get_workspace(
     session: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID
 ) -> Workspace:

@@ -6,6 +6,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Spinner } from "@/components/ui/Spinner";
+import { workspaceRef } from "@/lib/workspaceUrl";
 import { WorkspaceAppAlone } from "@/components/WorkspaceAppAlone";
 
 export const metadata: Metadata = { title: "Workspace" };
@@ -14,7 +15,7 @@ async function Alone({
   params,
 }: Pick<PageProps<"/workspaces/[id]/app">, "params">) {
   const { id } = await params;
-  return <WorkspaceAppAlone id={id} />;
+  return <WorkspaceAppAlone id={workspaceRef(id)} />;
 }
 
 export default function WorkspaceAppPage(

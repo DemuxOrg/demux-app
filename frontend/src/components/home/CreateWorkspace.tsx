@@ -37,6 +37,7 @@ import {
   useMailReturn,
 } from "@/lib/mail";
 import { PromptCard } from "./PromptCard";
+import { workspacePath } from "@/lib/workspaceUrl";
 
 export function CreateWorkspace() {
   const router = useRouter();
@@ -50,7 +51,7 @@ export function CreateWorkspace() {
     try {
       const ws = await api.createWorkspace(prompt);
       void reload(); // the drawer lists it right away
-      router.push(`/workspaces/${ws.id}`);
+      router.push(workspacePath(ws));
       return true;
     } catch (e) {
       if (handleAuthError(e)) return false;

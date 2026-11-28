@@ -1,5 +1,5 @@
 /**
- * Workspace route (`/workspaces/[id]`).
+ * Workspace route (`/workspaces/[id]`, where `id` is `<name>-<short_id>` or an old UUID).
  * Server component whose only job is to read the dynamic `id` param (inside a
  * Suspense boundary, as this Next version requires) and hand it to the interactive
  * <WorkspaceDetail /> client component.
@@ -9,6 +9,7 @@ import { Suspense } from "react";
 import { PageTransition } from "@/components/motion/PageTransition";
 import { Spinner } from "@/components/ui/Spinner";
 import { WorkspaceDetail } from "@/components/WorkspaceDetail";
+import { workspaceRef } from "@/lib/workspaceUrl";
 
 export const metadata: Metadata = { title: "Workspace" };
 
@@ -16,7 +17,7 @@ async function Detail({
   params,
 }: Pick<PageProps<"/workspaces/[id]">, "params">) {
   const { id } = await params;
-  return <WorkspaceDetail id={id} />;
+  return <WorkspaceDetail id={workspaceRef(id)} />;
 }
 
 export default function WorkspaceDetailPage(

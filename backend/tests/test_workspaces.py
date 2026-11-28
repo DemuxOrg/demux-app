@@ -85,6 +85,21 @@ async def test_user_isolation_everywhere(client, other_client):
     assert (await other_client.get(URL)).json() == []
 
 
+async def test_short_id_addresses_the_workspace(client, other_client):
+    ws = (await client.post(URL, json=BODY)).json()
+    short = ws["short_id"]
+    assert len(short) == 8 and short.isalnum() and short == short.lower()
+    fetched = await client.get(f"{URL}/{short}")
+    assert fetched.status_code == 200 and fetched.json()["id"] == ws["id"]
+    assert fetched.json()["short_id"] == short
+    assert (await client.get(f"{URL}/{short}/data")).status_code == 200
+    renamed = await client.patch(f"{URL}/{short}", json={"name": "Bills"})
+    assert renamed.json()["name"] == "Bills" and renamed.json()["short_id"] == short
+    # Another user's short id, or an unknown one, is 404 like a foreign UUID.
+    assert (await other_client.get(f"{URL}/{short}")).status_code == 404
+    assert (await client.get(f"{URL}/zzzzzzzz")).status_code == 404
+
+
 async def test_validation_error_uses_error_format(client):
     response = await client.post(URL, json={"prompt": ""})
     assert response.status_code == 422

@@ -4,13 +4,13 @@ A workspace reads its own mailbox (`mailbox` in the detail): creating one takes 
 Gmail or Outlook the user connected last on the create page, or `mailbox_id`.
 
 Each handler parses input, calls a service with the current user's id, and returns a
-schema. Unknown or foreign ids are 404. Users without access (no subscription, trial or
+schema. `{workspace_id}` is the UUID or the `short_id` in the workspace's URL. Unknown
+or foreign ids are 404. Users without access (no subscription, trial or
 free access) get 402 `subscription_required` from every `/workspaces` route.
 """
 
 import functools
 import hashlib
-import uuid
 from datetime import datetime
 from typing import Literal
 
@@ -20,7 +20,7 @@ from sqlalchemy import exists, select
 from app.agent.default_app import DEFAULT_APP
 from app.agent.palettes import PALETTES, valid_palette
 from app.agent.shell import app_runtime, shell_head
-from app.api.deps import CurrentUser, SessionDep, get_entitled_user
+from app.api.deps import CurrentUser, SessionDep, WorkspaceId, get_entitled_user
 from app.models.run import Change, Run, RunKind
 from app.models.workspace import Workspace
 from app.schemas.workspace import (
@@ -57,6 +57,7 @@ shell_router = APIRouter(tags=["workspaces"])
 def _summary(w: Workspace) -> WorkspaceSummary:
     return WorkspaceSummary(
         id=w.id,
+        short_id=w.short_id,
         name=w.name,
         prompt=w.prompt,
         status=w.status,
@@ -164,7 +165,7 @@ async def create_workspace(body: WorkspaceCreate, session: SessionDep, user: Cur
 
 
 @router.get("/{workspace_id}", response_model=WorkspaceDetail)
-async def get_workspace(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUser):
+async def get_workspace(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await service.get_workspace(session, user.id, workspace_id)
     conn = await connections.for_workspace(session, user.id, w.id)
     active = await runs_service.active_run(session, w.id)
@@ -173,6 +174,7 @@ async def get_workspace(workspace_id: uuid.UUID, session: SessionDep, user: Curr
     )
     return WorkspaceDetail(
         id=w.id,
+        short_id=w.short_id,
         name=w.name,
         prompt=w.prompt,
         status=w.status,
@@ -192,14 +194,14 @@ async def get_workspace(workspace_id: uuid.UUID, session: SessionDep, user: Curr
 
 @router.patch("/{workspace_id}", response_model=WorkspaceSummary)
 async def rename_workspace(
-    workspace_id: uuid.UUID, body: WorkspaceRename, session: SessionDep, user: CurrentUser
+    workspace_id: WorkspaceId, body: WorkspaceRename, session: SessionDep, user: CurrentUser
 ):
     return _summary(await service.rename_workspace(session, user.id, workspace_id, body.name))
 
 
 @router.post("/{workspace_id}/setup", response_model=ActiveRun)
 async def update_setup(
-    workspace_id: uuid.UUID, body: SetupUpdate, session: SessionDep, user: CurrentUser
+    workspace_id: WorkspaceId, body: SetupUpdate, session: SessionDep, user: CurrentUser
 ):
     """One question moment's answer while the workspace is built (theme.md §7.15)."""
     run = await setup_service.update_setup(
@@ -209,13 +211,13 @@ async def update_setup(
 
 
 @router.delete("/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_workspace(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUser):
+async def delete_workspace(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     await service.delete_workspace(session, user.id, workspace_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{workspace_id}/app", response_model=AppDoc)
-async def get_app(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUser):
+async def get_app(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await service.get_workspace(session, user.id, workspace_id)
     if w.app_html is None:  # no app yet: the preview the live build fills in (§7.10)
         return AppDoc(html=DEFAULT_APP, version=w.app_version, runtime="v3", provisional=True)
@@ -223,20 +225,20 @@ async def get_app(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUse
 
 
 @router.get("/{workspace_id}/data", response_model=DataDoc)
-async def get_data(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUser):
+async def get_data(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await service.get_workspace(session, user.id, workspace_id)
     return DataDoc(data=w.data or {}, version=w.data_version)
 
 
 @router.get("/{workspace_id}/guide", response_model=GuideDoc)
-async def get_guide(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUser):
+async def get_guide(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await service.get_workspace(session, user.id, workspace_id)
     return GuideDoc(guide=w.guide, queries=list((w.config or {}).get("queries", [])))
 
 
 @router.get("/{workspace_id}/changes", response_model=list[ChangeRead])
 async def list_changes(
-    workspace_id: uuid.UUID,
+    workspace_id: WorkspaceId,
     session: SessionDep,
     user: CurrentUser,
     limit: int = Query(50, ge=1, le=200),
@@ -258,7 +260,7 @@ async def list_changes(
 
 @router.get("/{workspace_id}/runs", response_model=list[RunRead])
 async def list_runs(
-    workspace_id: uuid.UUID,
+    workspace_id: WorkspaceId,
     session: SessionDep,
     user: CurrentUser,
     limit: int = Query(20, ge=1, le=100),
@@ -269,7 +271,7 @@ async def list_runs(
 
 @router.post("/{workspace_id}/messages", response_model=RunCreated, status_code=202)
 async def post_message(
-    workspace_id: uuid.UUID, body: MessageCreate, session: SessionDep, user: CurrentUser
+    workspace_id: WorkspaceId, body: MessageCreate, session: SessionDep, user: CurrentUser
 ):
     w = await service.get_workspace(session, user.id, workspace_id)
     await service.require_mailbox(session, user.id, w.id, "first")
@@ -278,7 +280,7 @@ async def post_message(
 
 
 @router.post("/{workspace_id}/sync", response_model=RunCreated, status_code=202)
-async def sync_now(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUser):
+async def sync_now(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await service.get_workspace(session, user.id, workspace_id)
     await service.require_mailbox(session, user.id, w.id, "first")
     run = await runs_service.enqueue(session, w.id, RunKind.SYNC, conflict_if_active=False)
@@ -286,11 +288,11 @@ async def sync_now(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUs
 
 
 @router.post("/{workspace_id}/undo", response_model=DataDoc)
-async def undo(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUser):
+async def undo(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await store.undo(session, user.id, workspace_id)
     return DataDoc(data=w.data or {}, version=w.data_version)
 
 
 @router.post("/{workspace_id}/rebuild", response_model=WorkspaceSummary)
-async def rebuild(workspace_id: uuid.UUID, session: SessionDep, user: CurrentUser):
+async def rebuild(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     return _summary(await service.rebuild_workspace(session, user.id, workspace_id))
