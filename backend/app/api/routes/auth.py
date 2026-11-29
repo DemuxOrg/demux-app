@@ -13,6 +13,12 @@ the tokens encrypted on the connection and redirects to the frontend page the fl
 started from (`?next=`, from a fixed list) with `?mail=connected&provider=…` or
 `?error=<code>&provider=…`. The frontend never sees a mail token.
 
+Any other provider connects over IMAP with a password, without leaving the page:
+`POST /me/mailboxes/imap/settings` suggests the server for an address (and says whether
+it needs an app password), `POST /me/mailboxes/imap` signs in and saves the inbox for the
+next workspace, or reconnects `workspace_id`'s (same server and username only). Both
+need access, like the workspaces.
+
 `/me` reads the signed-in user, including their mailboxes and their access
 (subscription, trial, free access, or none); `PATCH /me` edits their first and last
 name; `DELETE /me/mailboxes/{id}` disconnects one mailbox (open without a subscription:
@@ -30,7 +36,14 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import CurrentUser, SessionDep, StripeDep, get_current_user, is_admin
+from app.api.deps import (
+    CurrentUser,
+    EntitledUser,
+    SessionDep,
+    StripeDep,
+    get_current_user,
+    is_admin,
+)
 from app.auth import google, microsoft
 from app.auth.oauth import OAuthError
 from app.auth.session import (
@@ -45,7 +58,16 @@ from app.core.errors import AppError, NotFoundError, UnauthorizedError
 from app.models.connection import MailProvider
 from app.models.user import User
 from app.models.workspace import Workspace
-from app.schemas.workspace import AccessInfo, Me, MeUpdate, mailbox_read
+from app.schemas.workspace import (
+    AccessInfo,
+    ImapConnect,
+    ImapLookup,
+    ImapServerRead,
+    ImapSettingsRead,
+    Me,
+    MeUpdate,
+    mailbox_read,
+)
 from app.services import access, billing, connections, users
 
 logger = logging.getLogger(__name__)
@@ -247,6 +269,50 @@ async def me(user: CurrentUser, session: SessionDep) -> Me:
 @router.patch("/me", response_model=Me)
 async def update_me(body: MeUpdate, user: CurrentUser, session: SessionDep) -> Me:
     await users.rename(session, user, body.first_name, body.last_name)
+    return await _me(session, user)
+
+
+def _require_imap() -> None:
+    if not settings.IMAP_ENABLED:
+        raise NotConfiguredError("IMAP connection is not enabled on this server.")
+
+
+@router.post("/me/mailboxes/imap/settings", response_model=ImapSettingsRead)
+async def imap_settings(body: ImapLookup, user: EntitledUser) -> ImapSettingsRead:
+    """Suggested server settings for an address (a preset, or a probed `imap.<domain>`)."""
+    _require_imap()
+    found = await connections.imap_settings(user.id, body.email)
+    server = found.server
+    return ImapSettingsRead(
+        server=ImapServerRead(
+            host=server.host, port=server.port, security=server.security, username=server.username
+        )
+        if server
+        else None,
+        provider_name=found.provider_name,
+        login=found.login,
+        note=found.note,
+        help_url=found.help_url,
+        oauth=found.oauth.value if found.oauth else None,
+        verified=found.verified,
+    )
+
+
+@router.post("/me/mailboxes/imap", response_model=Me)
+async def connect_imap(body: ImapConnect, user: EntitledUser, session: SessionDep) -> Me:
+    """Sign in to an IMAP inbox and save it (next workspace, or reconnect one)."""
+    _require_imap()
+    server = connections.imap_server(
+        body.host, body.port, body.security, body.username or body.email
+    )
+    try:
+        await connections.connect_imap(
+            session, user.id, body.email, body.password, server, body.workspace_id
+        )
+    except connections.ImapConnectFailed as e:
+        logger.info("imap connect failed: user=%s code=%s", user.id, e.code)
+        raise
+    logger.info("mailbox connected: user=%s provider=imap workspace=%s", user.id, body.workspace_id)
     return await _me(session, user)
 
 

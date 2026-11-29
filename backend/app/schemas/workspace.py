@@ -16,7 +16,14 @@ from app.models.connection import MailConnection
 from app.models.run import RunKind, RunStatus
 from app.models.workspace import WorkspaceStatus
 
-MailProviderId = Literal["gmail", "outlook"]
+MailProviderId = Literal["gmail", "outlook", "imap"]
+ImapSecurity = Literal["ssl", "starttls"]  # TLS from the start (993) or STARTTLS (143)
+MailAddress = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+    ),
+]
 
 
 class AccessInfo(BaseModel):
@@ -27,8 +34,15 @@ class AccessInfo(BaseModel):
     subscribe_url: str | None = None  # "trial" / "none": where to subscribe
 
 
+class ImapServerRead(BaseModel):
+    host: str
+    port: int
+    security: ImapSecurity
+    username: str
+
+
 class MailboxRead(BaseModel):
-    """A mail connection: the Gmail or Outlook one workspace reads."""
+    """A mail connection: the Gmail, Outlook or IMAP one workspace reads."""
 
     id: uuid.UUID
     provider: MailProviderId
@@ -37,11 +51,20 @@ class MailboxRead(BaseModel):
     workspace_id: uuid.UUID | None
     workspace_name: str | None
     connected: bool  # False once the user disconnected it (syncing paused)
-    needs_reconnect: bool  # the provider rejected the tokens: sign in again
+    needs_reconnect: bool  # the provider rejected the tokens (or password): sign in again
     created_at: datetime
+    imap: ImapServerRead | None = None  # IMAP only: its server (reconnecting asks the password)
 
 
 def mailbox_read(conn: MailConnection, workspace_name: str | None = None) -> MailboxRead:
+    imap = None
+    if conn.provider.value == "imap" and conn.imap_host:
+        imap = ImapServerRead(
+            host=conn.imap_host,
+            port=conn.imap_port or 993,
+            security="starttls" if conn.imap_security == "starttls" else "ssl",
+            username=conn.imap_username or conn.email,
+        )
     return MailboxRead(
         id=conn.id,
         provider=conn.provider.value,
@@ -51,7 +74,39 @@ def mailbox_read(conn: MailConnection, workspace_name: str | None = None) -> Mai
         connected=bool(conn.refresh_token_enc),
         needs_reconnect=conn.needs_reconnect,
         created_at=conn.created_at,
+        imap=imap,
     )
+
+
+class ImapLookup(BaseModel):
+    email: MailAddress
+
+
+class ImapSettingsRead(BaseModel):
+    """What the IMAP form starts with for an address (app/mail/imap_presets.py)."""
+
+    server: ImapServerRead | None  # None: this provider has no IMAP Demux can use
+    provider_name: str | None  # e.g. "Yahoo Mail"; None for an unknown domain
+    # password: the account password; app_password: one generated for Demux; oauth: use
+    # the provider's own button; unsupported: no IMAP.
+    login: Literal["password", "app_password", "oauth", "unsupported"]
+    note: str | None
+    help_url: str | None  # where to create an app password
+    oauth: MailProviderId | None  # a provider button on this server that reads this inbox
+    verified: bool  # the server answered on that port (False: a guess, check it)
+
+
+class ImapConnect(BaseModel):
+    """Sign in to an IMAP inbox: for the next workspace, or to reconnect `workspace_id`."""
+
+    email: MailAddress  # the inbox address (also `from:me`)
+    password: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    host: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=253)]
+    port: Annotated[int, Field(ge=1, le=65535)] = 993
+    security: ImapSecurity = "ssl"
+    # The login name, when it is not the address (some hosts use a plain username).
+    username: Annotated[str, StringConstraints(strip_whitespace=True, max_length=320)] = ""
+    workspace_id: uuid.UUID | None = None
 
 
 class Me(BaseModel):

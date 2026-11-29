@@ -55,7 +55,7 @@ async def test_session_cookie_resolves_user(client, session):
         "first_name": "Rana",
         "last_name": "Haddad",
         "mailboxes": [],
-        "mail_providers": ["gmail"],
+        "mail_providers": ["gmail", "imap"],
         "sample_mailbox": False,
         "is_admin": False,
         "access": {"status": "grant", "ends_at": None, "subscribe_url": None},

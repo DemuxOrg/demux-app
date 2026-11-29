@@ -1,7 +1,7 @@
 """`/api/v1/workspaces` endpoints (build spec §8).
 
 A workspace reads its own mailbox (`mailbox` in the detail): creating one takes the
-Gmail or Outlook the user connected last on the create page, or `mailbox_id`.
+Gmail, Outlook or IMAP the user connected last on the create page, or `mailbox_id`.
 
 Each handler parses input, calls a service with the current user's id, and returns a
 schema. `{workspace_id}` is the UUID or the `short_id` in the workspace's URL. Unknown

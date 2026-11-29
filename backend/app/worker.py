@@ -4,7 +4,8 @@
   workspace at a time, up to WORKER_CONCURRENCY runs in parallel.
 - Every SYNC_INTERVAL_MIN, enqueues a sync for each `ready` workspace with no active run
   (skipping workspaces whose mailbox is disconnected or must be reconnected).
-- Each run reads its workspace's own mailbox, Gmail or Outlook (app/services/connections.py).
+- Each run reads its workspace's own mailbox, Gmail, Outlook or IMAP
+  (app/services/connections.py).
 - About once an hour, counts each user's received messages per finished day (message ids
   only, never content) into `mailbox_daily_stats` for the admin pages.
 - Runs queued demo-inbox seeds from /admin (`app/services/demo.py`).
@@ -64,6 +65,7 @@ async def execute_run(
         # Plain values: the session commits below, which expires the row.
         ref = ConnectionRef(conn.id, conn.provider) if conn else None
         label = conn.provider.label if conn else "Mail"
+        oauth = conn.provider.oauth if conn else True
         has_tokens = bool(conn and conn.refresh_token_enc)
         unreadable = not connections.usable(conn) and not (
             conn is None and connections.sample_mailbox()
@@ -122,7 +124,12 @@ async def execute_run(
             elif not has_tokens:
                 error = f"mail_not_connected: {label} is disconnected. Reconnect {label}."
             else:
-                error = f"reconnect_required: {label} access expired. Reconnect {label}."
+                error = (
+                    f"reconnect_required: {label} access expired. Reconnect {label}."
+                    if oauth
+                    else "reconnect_required: The mail server rejected the password. "
+                    "Reconnect the inbox."
+                )
                 async with session_factory() as s:
                     await s.execute(
                         update(MailConnection)

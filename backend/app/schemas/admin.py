@@ -78,9 +78,9 @@ class AdminUserRow(_Out):
     cost_7d: float
     cost_30d: float
     cost_total: float
-    mail_connected: bool  # at least one mailbox (Gmail or Outlook) Demux can read
+    mail_connected: bool  # at least one mailbox (Gmail, Outlook or IMAP) Demux can read
     needs_reconnect: bool
-    mail_providers: list[str]  # "gmail" / "outlook" per connected mailbox, never addresses
+    mail_providers: list[str]  # "gmail" / "outlook" / "imap" per connected mailbox, never addresses
     access: str  # admin, subscription, grant (free access), trial or none
 
 

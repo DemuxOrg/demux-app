@@ -1,4 +1,4 @@
-"""Mail connections: one Gmail or Outlook mailbox per workspace.
+"""Mail connections: one Gmail or Outlook mailbox per workspace (IMAP: test_imap_connect.py).
 
 Connect (Google and Microsoft OAuth, backend-owned), the waiting connection a new
 workspace takes, isolation between a user's two workspaces, reconnecting the same
@@ -105,7 +105,7 @@ async def test_outlook_login_is_503_until_configured(client):
     assert resp.status_code == 503
     assert resp.json()["error"]["code"] == "mail_not_configured"
     me = (await client.get("/api/v1/me")).json()
-    assert me["mail_providers"] == ["gmail"]
+    assert me["mail_providers"] == ["gmail", "imap"]  # IMAP needs no configuration
 
 
 async def test_unknown_provider_is_404(client):

@@ -33,7 +33,7 @@ async def _mailbox(spec: str, now: datetime | None):
 
         return FakeMailbox.from_file(arg, now=now)
     if kind in ("gmail", "mail"):
-        # A connected mailbox (Gmail or Outlook) by its address, e.g. mail:me@outlook.com.
+        # A connected mailbox (Gmail, Outlook or IMAP) by its address, e.g. mail:me@outlook.com.
         from sqlalchemy import select
 
         from app.db.session import SessionLocal
@@ -52,7 +52,7 @@ async def _mailbox(spec: str, now: datetime | None):
             sys.exit(f"no connected mailbox {arg!r}")
         box = connections.open_mailbox(connections.ConnectionRef(conn.id, conn.provider))
         return TimeBoxedMailbox(box, now) if now else box
-    sys.exit("--mailbox must be fake:<path> or mail:<address> (Gmail or Outlook)")
+    sys.exit("--mailbox must be fake:<path> or mail:<address> (Gmail, Outlook or IMAP)")
 
 
 def write_preview(out: Path, state: WorkspaceState) -> None:

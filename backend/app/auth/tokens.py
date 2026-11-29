@@ -1,10 +1,14 @@
-"""A valid access token for one mail connection, refreshed and persisted when it expires.
+"""Credentials for one mail connection, read when the mailbox needs them.
 
 `ConnectionTokenProvider` is what GmailMailbox and OutlookMailbox ask for a token. It
 reads the connection with its own short DB sessions (the worker holds no long-lived
 session), refreshes through the connection's provider (google.py or microsoft.py), and
 stores the new tokens; Microsoft returns a new refresh token every time, which replaces
 the old one. A rejected refresh marks the connection `needs_reconnect`.
+
+`ConnectionImapLogin` is what ImapMailbox asks for its server and password (decrypted
+only then). A rejected password surfaces as ReconnectRequired, and the worker marks the
+connection `needs_reconnect`.
 """
 
 import uuid
@@ -14,13 +18,42 @@ from app.auth import google, microsoft
 from app.auth.crypto import decrypt, encrypt
 from app.auth.oauth import TokenSet
 from app.mail.base import ReconnectRequired
+from app.mail.imap import ImapLogin
 from app.models.connection import MailConnection, MailProvider
 
 
 async def refresh(provider: MailProvider, refresh_token: str) -> TokenSet:
+    if not provider.oauth:
+        raise ReconnectRequired(f"{provider.label} has no tokens to refresh")
     # Looked up on each call, so tests can replace a provider's refresh function.
     module = google if provider is MailProvider.GMAIL else microsoft
     return await module.refresh_access_token(refresh_token)
+
+
+class ConnectionImapLogin:
+    def __init__(self, session_factory, connection_id: uuid.UUID):
+        self._session_factory = session_factory
+        self._connection_id = connection_id
+        self._cached: ImapLogin | None = None
+
+    async def get(self) -> ImapLogin:
+        if self._cached is not None:
+            return self._cached
+        async with self._session_factory() as session:
+            conn = await session.get(MailConnection, self._connection_id)
+            if conn is None or conn.needs_reconnect or conn.provider is not MailProvider.IMAP:
+                raise ReconnectRequired("reconnect required")
+            if not conn.password_enc or not conn.imap_host:
+                raise ReconnectRequired("no password")
+            self._cached = ImapLogin(
+                host=conn.imap_host,
+                port=conn.imap_port or 993,
+                security="starttls" if conn.imap_security == "starttls" else "ssl",
+                username=conn.imap_username or conn.email,
+                password=decrypt(conn.password_enc),
+                email=conn.email,
+            )
+        return self._cached
 
 
 class ConnectionTokenProvider:

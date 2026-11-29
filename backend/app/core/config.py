@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     TEST_DATABASE_URL: str = "postgresql+asyncpg://demux:demux@localhost:5432/demux_test"
 
     # --- Mail connections (the backend owns the Google and Microsoft OAuth flows; login is
-    # better-auth in the frontend). Each workspace reads one Gmail or Outlook mailbox.
+    # better-auth in the frontend). Each workspace reads one Gmail, Outlook or IMAP mailbox.
     BACKEND_URL: str = "http://localhost:8000"
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
@@ -45,7 +45,14 @@ class Settings(BaseSettings):
     MICROSOFT_CLIENT_SECRET: str = ""
     MICROSOFT_TENANT: str = "common"
     SECRET_KEY: str = ""  # signs the OAuth state
-    TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for mail tokens at rest
+    TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for mail tokens and IMAP passwords at rest
+    # Any other provider over IMAP, signed in with a password or app password
+    # (app/mail/imap.py, docs/IMAP.md). Needs no app registration.
+    IMAP_ENABLED: bool = True
+    # Not in prod: also allow IMAP servers on private addresses and any port, trusting
+    # IMAP_CA_FILE's certificates too (a local test server such as Dovecot).
+    IMAP_ALLOW_PRIVATE_HOSTS: bool = False
+    IMAP_CA_FILE: str = ""
 
     # --- LLM (any OpenAI-compatible endpoint with tool calling) ---
     LLM_BASE_URL: str = "https://router.huggingface.co/v1"
@@ -155,6 +162,10 @@ class Settings(BaseSettings):
     @property
     def microsoft_configured(self) -> bool:
         return bool(self.MICROSOFT_CLIENT_ID and self.MICROSOFT_CLIENT_SECRET)
+
+    @property
+    def imap_allow_private(self) -> bool:
+        return self.IMAP_ALLOW_PRIVATE_HOSTS and self.ENV != Env.PROD
 
 
 settings = Settings()  # type: ignore[call-arg]

@@ -256,7 +256,7 @@ class UserRow:
     cost_total: float
     mail_connected: bool  # at least one mailbox Demux can read
     needs_reconnect: bool  # at least one mailbox the provider stopped accepting
-    mail_providers: list[str]  # "gmail" / "outlook", one per connected mailbox
+    mail_providers: list[str]  # "gmail" / "outlook" / "imap", one per connected mailbox
     access: str  # app/services/access.py: admin, subscription, grant, trial or none
 
 

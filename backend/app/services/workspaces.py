@@ -4,7 +4,7 @@ Responsible for everything that can be done with workspaces: list, create (enfor
 the MVP limit of 2 per user, attaching the mailbox it reads, and enqueuing the build),
 get, rename, delete, rebuild. Routes call these functions and stay thin.
 
-Each workspace reads its own Gmail or Outlook connection (app/services/connections.py):
+Each workspace reads its own Gmail, Outlook or IMAP connection (app/services/connections.py):
 creating one takes the connection the user just made on the create page.
 
 HARD RULE: every query filters by `user_id`. A workspace owned by someone else is
