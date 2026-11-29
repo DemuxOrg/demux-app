@@ -47,7 +47,7 @@ make logs      # follow all logs (make logs s=worker for one service)
 make down      # stop everything (the database is kept; make reset deletes it)
 ```
 
-`make up` runs four containers: `postgres`, `backend` (API on :8000, migrations applied at start, hot reload), `worker` (builds, edits and the 10-minute syncs) and `frontend` (http://localhost:3000, hot reload). After editing `.env` or agent code, run `make restart` (the worker has no hot reload, so a code change never kills a running build). `make docker-test` runs the backend tests inside the container.
+`make up` runs four containers: `postgres`, `backend` (API on :8000, migrations applied at start, hot reload), `worker` (builds, edits and the 10-minute syncs) and `frontend` (http://localhost:3000, hot reload). After editing `.env`, agent code or backend dependencies, run `make restart` (the worker has no hot reload, so a code change never kills a running build; it also rebuilds the image, which is quick unless `uv.lock` changed). `make docker-test` runs the backend tests inside the container.
 
 **Production-like stack:** `make prod-up` / `make prod-down` use `docker-compose.prod.yml`: prod images (`next build`, no reload, non-root users), `ENV=prod`, Postgres not published. See the header of that file for the variables to set when deploying.
 

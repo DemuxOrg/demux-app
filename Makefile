@@ -36,8 +36,10 @@ up: env  ## build and start everything in Docker (postgres + backend + worker + 
 down:  ## stop everything (keeps the Postgres data volume)
 	docker compose down
 
-restart:  ## restart the backend and worker (e.g. after editing .env or agent code)
-	docker compose up -d --force-recreate --wait backend worker
+restart:  ## restart the backend and worker (e.g. after editing .env, agent code or backend deps)
+	@# --build: the venv lives in the image, so a new dependency in uv.lock needs a rebuild
+	@# (cached and quick when uv.lock is unchanged; the source itself is bind-mounted).
+	docker compose up -d --build --force-recreate --wait backend worker
 
 reset:  ## stop everything and delete the Postgres data volume
 	docker compose down -v
