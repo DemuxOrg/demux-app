@@ -46,6 +46,7 @@ import { BuildCard } from "@/components/workspace/BuildCard";
 import { LiveFrame } from "@/components/workspace/LiveFrame";
 import { MoreMenu } from "@/components/workspace/MoreMenu";
 import { api, ApiError, handleAuthError } from "@/lib/api";
+import { ImapReconnect } from "@/components/mail/ImapForm";
 import { PROVIDERS, readable, reconnectUrl, useMailReturn } from "@/lib/mail";
 import { saveDraftPrompt } from "@/lib/draft";
 import { useRecordDrip, type Data } from "@/lib/useRecordDrip";
@@ -86,8 +87,9 @@ export function WorkspaceDetail({ id }: { id: string }) {
   }, [status, wsName, reloadList]);
 
   const active = !!ws?.active_run;
-  // The workspace's own inbox (Gmail or Outlook): a banner while it can't be read, and
-  // the provider's answer after a reconnect (theme.md §8.4).
+  // The workspace's own inbox (Gmail, Outlook or IMAP): a banner while it can't be read,
+  // and the provider's answer after a reconnect (theme.md §8.4). An IMAP inbox is
+  // reconnected in the banner itself, with its password.
   const mailbox = ws?.mailbox ?? null;
   const mailReturn = useMailReturn();
   const [mailErrorSeen, setMailErrorSeen] = useState(false);
@@ -290,7 +292,24 @@ export function WorkspaceDetail({ id }: { id: string }) {
 
   const banners = (
     <>
-      {mailbox && !readable(mailbox) && (
+      {mailbox && !readable(mailbox) && mailbox.provider === "imap" && (
+        <div className="glass flex flex-col gap-3 rounded-lg px-5 py-3 shadow-glass">
+          <p className="min-w-0 text-sm">
+            {mailbox.email}{" "}
+            {mailbox.needs_reconnect ? "needs reconnecting" : "is disconnected"}
+            . Enter its password to keep this workspace updated.
+          </p>
+          <ImapReconnect
+            mailbox={mailbox}
+            inBanner
+            onDone={() => {
+              void refresh();
+              void reloadList();
+            }}
+          />
+        </div>
+      )}
+      {mailbox && !readable(mailbox) && mailbox.provider !== "imap" && (
         <div className="glass flex flex-wrap items-center gap-3 rounded-lg px-5 py-3 shadow-glass">
           <p className="min-w-0 flex-1 text-sm">
             {PROVIDERS[mailbox.provider].label}{" "}

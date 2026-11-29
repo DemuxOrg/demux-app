@@ -16,6 +16,7 @@ import { Button, ButtonLink } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { Spinner } from "@/components/ui/Spinner";
 import { ProviderMark } from "@/components/brand/ProviderMark";
+import { ImapReconnect } from "@/components/mail/ImapForm";
 import {
   api,
   ApiError,
@@ -24,7 +25,8 @@ import {
   type Me,
 } from "@/lib/api";
 import {
-  PROVIDERS,
+  isOAuth,
+  mailboxLabel,
   readable,
   reconnectUrl,
   useMailReturn,
@@ -238,10 +240,11 @@ function InboxRow({
 }) {
   const { reload } = useShell();
   const [confirming, setConfirming] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false); // IMAP: the password field
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const waiting = m.workspace_id === null;
-  const label = PROVIDERS[m.provider].label;
+  const label = mailboxLabel(m);
 
   async function disconnect() {
     setBusy(true);
@@ -282,7 +285,16 @@ function InboxRow({
           )
         )}
       </div>
-      {confirming ? (
+      {reconnecting ? (
+        <ImapReconnect
+          mailbox={m}
+          onCancel={() => setReconnecting(false)}
+          onDone={() => {
+            setReconnecting(false);
+            void reload();
+          }}
+        />
+      ) : confirming ? (
         <div className="flex w-full flex-wrap items-center justify-end gap-3">
           <p className="mr-auto text-[13px] text-ink-2">
             Disconnect {m.email}? {m.workspace_name} stays but stops updating.
@@ -305,15 +317,21 @@ function InboxRow({
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          {!waiting && !readable(m) && (
-            <ButtonLink
-              href={reconnectUrl(m, "profile")}
-              external
-              variant="quiet"
-            >
-              Reconnect
-            </ButtonLink>
-          )}
+          {!waiting &&
+            !readable(m) &&
+            (isOAuth(m.provider) ? (
+              <ButtonLink
+                href={reconnectUrl(m, "profile")}
+                external
+                variant="quiet"
+              >
+                Reconnect
+              </ButtonLink>
+            ) : (
+              <Button variant="quiet" onClick={() => setReconnecting(true)}>
+                Reconnect
+              </Button>
+            ))}
           {waiting ? (
             <Button variant="quiet" loading={busy} onClick={disconnect}>
               Remove

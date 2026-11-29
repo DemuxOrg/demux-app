@@ -1,15 +1,19 @@
 "use client";
 
 /**
- * Connecting the inbox a workspace reads, Gmail or Outlook, from the browser. The backend
- * owns both OAuth flows: the page sends the user to `connectMailUrl(...)` (a full-page
- * navigation), the provider sends them back to that page with
+ * Connecting the inbox a workspace reads, from the browser. Gmail and Outlook go through
+ * OAuth, owned by the backend: the page sends the user to `connectMailUrl(...)` (a
+ * full-page navigation), the provider sends them back to that page with
  * `?mail=connected&provider=…` or `?error=<code>&provider=…`, which `useMailReturn()`
  * reads once and clears.
  *
  * - For the next workspace (the create page): `connectMailUrl(provider, { next: "new" })`.
  * - To reconnect a workspace's inbox: `{ next: "workspace" | "profile", workspace: id }`.
  *   It must be the account the workspace already reads (`wrong_account` otherwise).
+ *
+ * Any other provider is IMAP: a form on the page (`components/mail/ImapForm.tsx`) posts
+ * the address, password and server to `api.connectImap`, which signs in before saving.
+ * There is no redirect; reconnecting asks for the password again.
  */
 import { startTransition, useEffect, useState } from "react";
 import { API_URL, type Mailbox, type MailProvider } from "./api";
@@ -20,7 +24,18 @@ export const PROVIDERS: Record<
 > = {
   gmail: { label: "Gmail", company: "Google", path: "google" },
   outlook: { label: "Outlook", company: "Microsoft", path: "microsoft" },
+  imap: { label: "IMAP", company: "another provider", path: "" },
 };
+
+/** Gmail and Outlook connect through their provider's page; IMAP through a form. */
+export function isOAuth(provider: MailProvider): boolean {
+  return provider !== "imap";
+}
+
+/** How the UI names an inbox's provider: an IMAP inbox goes by its address. */
+export function mailboxLabel(m: Mailbox): string {
+  return m.provider === "imap" ? m.email : PROVIDERS[m.provider].label;
+}
 
 /** Pages the provider can return to (the backend keeps the same fixed list). */
 export type MailReturnPage = "new" | "profile" | "workspace";

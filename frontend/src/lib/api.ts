@@ -12,6 +12,9 @@ type S = components["schemas"];
 export type Me = S["Me"];
 export type Mailbox = S["MailboxRead"];
 export type MailProvider = Mailbox["provider"];
+export type ImapSettings = S["ImapSettingsRead"];
+export type ImapConnect = S["ImapConnect"];
+export type ImapServer = S["ImapServerRead"];
 export type Access = S["AccessInfo"];
 export type MeUpdate = S["MeUpdate"];
 export type WorkspaceSummary = S["WorkspaceSummary"];
@@ -103,6 +106,11 @@ export const api = {
   /** Forget one inbox's tokens (a waiting one is removed; a workspace's pauses syncing). */
   disconnectMailbox: (id: string) =>
     request<Me>(`/me/mailboxes/${id}`, { method: "DELETE" }),
+  /** Suggested IMAP server for an address, and whether it needs an app password. */
+  imapSettings: (email: string) =>
+    post<ImapSettings>("/me/mailboxes/imap/settings", { email }),
+  /** Sign in to an IMAP inbox (checked first) and save it, or reconnect a workspace's. */
+  connectImap: (body: ImapConnect) => post<Me>("/me/mailboxes/imap", body),
   /** Re-read the user's subscription from Stripe ("I've subscribed, check again"). */
   refreshAccess: () => post<Me>("/me/access/refresh"),
   // ~600 KB gzipped: the browser keeps it and revalidates it with its ETag (a 304).

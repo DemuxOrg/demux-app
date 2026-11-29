@@ -76,6 +76,46 @@ export interface paths {
         patch: operations["update_me_api_v1_me_patch"];
         trace?: never;
     };
+    "/api/v1/me/mailboxes/imap/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Imap Settings
+         * @description Suggested server settings for an address (a preset, or a probed `imap.<domain>`).
+         */
+        post: operations["imap_settings_api_v1_me_mailboxes_imap_settings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/mailboxes/imap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect Imap
+         * @description Sign in to an IMAP inbox and save it (next workspace, or reconnect one).
+         */
+        post: operations["connect_imap_api_v1_me_mailboxes_imap_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/mailboxes/{mailbox_id}": {
         parameters: {
             query?: never;
@@ -1386,8 +1426,79 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * ImapConnect
+         * @description Sign in to an IMAP inbox: for the next workspace, or to reconnect `workspace_id`.
+         */
+        ImapConnect: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+            /** Host */
+            host: string;
+            /**
+             * Port
+             * @default 993
+             */
+            port: number;
+            /**
+             * Security
+             * @default ssl
+             * @enum {string}
+             */
+            security: "ssl" | "starttls";
+            /**
+             * Username
+             * @default
+             */
+            username: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
+        };
+        /** ImapLookup */
+        ImapLookup: {
+            /** Email */
+            email: string;
+        };
+        /** ImapServerRead */
+        ImapServerRead: {
+            /** Host */
+            host: string;
+            /** Port */
+            port: number;
+            /**
+             * Security
+             * @enum {string}
+             */
+            security: "ssl" | "starttls";
+            /** Username */
+            username: string;
+        };
+        /**
+         * ImapSettingsRead
+         * @description What the IMAP form starts with for an address (app/mail/imap_presets.py).
+         */
+        ImapSettingsRead: {
+            server: components["schemas"]["ImapServerRead"] | null;
+            /** Provider Name */
+            provider_name: string | null;
+            /**
+             * Login
+             * @enum {string}
+             */
+            login: "password" | "app_password" | "oauth" | "unsupported";
+            /** Note */
+            note: string | null;
+            /** Help Url */
+            help_url: string | null;
+            /** Oauth */
+            oauth: ("gmail" | "outlook" | "imap") | null;
+            /** Verified */
+            verified: boolean;
+        };
+        /**
          * MailboxRead
-         * @description A mail connection: the Gmail or Outlook one workspace reads.
+         * @description A mail connection: the Gmail, Outlook or IMAP one workspace reads.
          */
         MailboxRead: {
             /**
@@ -1399,7 +1510,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "gmail" | "outlook";
+            provider: "gmail" | "outlook" | "imap";
             /** Email */
             email: string;
             /** Workspace Id */
@@ -1415,6 +1526,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            imap?: components["schemas"]["ImapServerRead"] | null;
         };
         /** Me */
         Me: {
@@ -1429,7 +1541,7 @@ export interface components {
             /** Mailboxes */
             mailboxes: components["schemas"]["MailboxRead"][];
             /** Mail Providers */
-            mail_providers: ("gmail" | "outlook")[];
+            mail_providers: ("gmail" | "outlook" | "imap")[];
             /**
              * Sample Mailbox
              * @default false
@@ -1834,6 +1946,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["MeUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    imap_settings_api_v1_me_mailboxes_imap_settings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImapLookup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImapSettingsRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    connect_imap_api_v1_me_mailboxes_imap_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImapConnect"];
             };
         };
         responses: {

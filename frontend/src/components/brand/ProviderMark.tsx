@@ -2,7 +2,9 @@
  * The Google "G" and the Microsoft four squares, in their own colours (theme.md §10.4:
  * the one exception to stroke icons). They mark which inbox a workspace reads; the text
  * next to them always names the provider or the address, so they are `aria-hidden`.
+ * An IMAP inbox (any other provider) has no brand: the stroke `mail` icon in `ink-2`.
  */
+import { Mail } from "lucide-react";
 import type { MailProvider } from "@/lib/api";
 
 export function ProviderMark({
@@ -14,6 +16,15 @@ export function ProviderMark({
   size?: number;
   className?: string;
 }) {
+  if (provider === "imap")
+    return (
+      <Mail
+        size={size}
+        strokeWidth={2}
+        aria-hidden
+        className={`shrink-0 text-ink-2 ${className}`}
+      />
+    );
   if (provider === "outlook")
     return (
       <svg

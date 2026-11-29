@@ -3,20 +3,23 @@
 /**
  * Create (`/workspaces/new`, theme.md §8.1–8.2).
  *
- * Every workspace reads its own inbox, Gmail or Outlook, so each new one starts with
- * one: step "connect" shows a card with one button per provider the server can connect
- * while no inbox waits for the next workspace (or the user chose "Use another inbox").
- * The provider sends the user back here (`?mail=connected` or `?error=…`). Step
+ * Every workspace reads its own inbox, so each new one starts with one: step "connect"
+ * shows a card with one button per provider the server can connect while no inbox waits
+ * for the next workspace (or the user chose "Use another inbox"). Google and Microsoft
+ * send the user back here (`?mail=connected` or `?error=…`); "another provider" signs in
+ * over IMAP inside the same card (ImapForm) and moves on once it is saved. Step
  * "prompt": "Hello, first name" (the name given at sign-up), "What do you want to
  * track?", the prompt card and the inbox line (which inbox it will read). Build creates
  * the workspace with that inbox and opens it in the same area. Steps change inside a
  * transition so they slide calmly (StepTransition).
  */
-import { ArrowRight, Lock, Mail } from "lucide-react";
+import { Lock, Mail } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { LogoMark } from "@/components/brand/Logo";
 import { ProviderMark } from "@/components/brand/ProviderMark";
+import { ImapForm } from "@/components/mail/ImapForm";
+import { ProviderButton } from "@/components/mail/ProviderButton";
 import { StepTransition } from "@/components/motion/PageTransition";
 import { Reveal, RevealText } from "@/components/motion/Reveal";
 import { MAX_WORKSPACES, useShell } from "@/components/shell/AppShell";
@@ -29,13 +32,7 @@ import {
   type Mailbox,
   type MailProvider,
 } from "@/lib/api";
-import {
-  connectMailUrl,
-  nextMailbox,
-  PROVIDERS,
-  readable,
-  useMailReturn,
-} from "@/lib/mail";
+import { nextMailbox, readable, useMailReturn } from "@/lib/mail";
 import { PromptCard } from "./PromptCard";
 import { workspacePath } from "@/lib/workspaceUrl";
 
@@ -97,6 +94,10 @@ export function CreateWorkspace() {
               providers={me?.mail_providers ?? []}
               error={problem}
               onBack={canBuild ? () => setChoosing(false) : undefined}
+              onConnected={async () => {
+                await reload(); // the new inbox now waits for this workspace
+                setChoosing(false);
+              }}
             />
           </div>
         ) : (
@@ -194,11 +195,43 @@ function ConnectCard({
   providers,
   error,
   onBack,
+  onConnected,
 }: {
   providers: MailProvider[];
   error: string | null;
   onBack?: () => void;
+  onConnected: () => Promise<void>;
 }) {
+  const [imap, setImap] = useState(false); // "Continue with another provider"
+  if (imap)
+    return (
+      <Reveal
+        as="section"
+        className="flex w-full max-w-[520px] flex-col gap-6 rounded-2xl bg-surface px-7 pt-9 pb-7 shadow-float sm:px-9"
+      >
+        <LogoMark size={56} />
+        <div className="flex flex-col gap-3">
+          <RevealText
+            text="Sign in to your inbox"
+            className="text-[30px] leading-[1.1] font-medium tracking-[-0.03em]"
+          />
+          <p className="text-base text-ink-2">
+            Demux reads it over IMAP, like a mail app does. Use the inbox&apos;s
+            email and password, or an app password if your provider asks for
+            one.
+          </p>
+        </div>
+        <ImapForm
+          providers={providers}
+          onConnected={() => void onConnected()}
+          onBack={() => setImap(false)}
+        />
+        <p className="flex items-center justify-center gap-2 text-[13px] text-ink-3">
+          <Lock size={14} aria-hidden /> Read-only. Demux never sends or changes
+          an email.
+        </p>
+      </Reveal>
+    );
   return (
     <Reveal
       as="section"
@@ -212,9 +245,8 @@ function ConnectCard({
           className="text-[30px] leading-[1.1] font-medium tracking-[-0.03em]"
         />
         <Reveal as="p" index={3} className="text-base text-ink-2">
-          This workspace reads one inbox, Gmail or Outlook. It can be a
-          different account from the one you signed in with, and from your other
-          workspace&apos;s.
+          This workspace reads one inbox. It can be a different account from the
+          one you signed in with, and from your other workspace&apos;s.
         </Reveal>
       </div>
       {error && (
@@ -231,7 +263,13 @@ function ConnectCard({
             Inbox connection isn&apos;t set up on this server yet.
           </p>
         ) : (
-          providers.map((p) => <ProviderButton key={p} provider={p} />)
+          providers.map((p) => (
+            <ProviderButton
+              key={p}
+              provider={p}
+              onClick={p === "imap" ? () => setImap(true) : undefined}
+            />
+          ))
         )}
       </Reveal>
       <Reveal index={5} className="flex flex-col items-center gap-4">
@@ -246,24 +284,5 @@ function ConnectCard({
         </p>
       </Reveal>
     </Reveal>
-  );
-}
-
-/** A provider choice (theme.md §8.1): white pill, provider mark, nudging arrow. */
-function ProviderButton({ provider }: { provider: MailProvider }) {
-  return (
-    <a
-      href={connectMailUrl(provider, { next: "new" })}
-      className="group inline-flex h-12 w-full items-center justify-center gap-3 rounded-full border border-line bg-surface px-[22px] text-base font-medium text-ink transition-[background-color,transform] duration-150 ease-dmx hover:bg-surface-2 focus-visible:ring-[3px] focus-visible:ring-violet/25 active:scale-[0.98]"
-    >
-      <ProviderMark provider={provider} />
-      Continue with {PROVIDERS[provider].company}
-      <ArrowRight
-        size={18}
-        strokeWidth={2.2}
-        aria-hidden
-        className="dmx-nudge"
-      />
-    </a>
   );
 }
