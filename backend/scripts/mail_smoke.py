@@ -6,7 +6,7 @@ then, with the address it reads:
 cd backend && PYTHONPATH=. uv run python scripts/mail_smoke.py usedemux@outlook.com "invoice"
 (Docker: docker compose exec backend python scripts/mail_smoke.py usedemux@outlook.com invoice)
 
-It runs what a build and a sync do: a search over the last 90 days, the combined search
+It runs what a build and a sync do: a search over the last LOOKBACK_DAYS, the combined search
 of several queries, reading the newest thread, and counting yesterday's received mail.
 """
 
@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.connection import MailConnection
 from app.services import connections
@@ -33,10 +34,12 @@ async def main(email: str, query: str) -> None:
         raise SystemExit(f"no connected inbox {email!r}: connect it at http://localhost:3000")
     print(f"{conn.provider.label} inbox, workspace: {conn.workspace_id or 'next workspace'}")
     box = connections.open_mailbox(connections.ConnectionRef(conn.id, conn.provider))
-    since = datetime.now(UTC) - timedelta(days=90)
+    days = settings.LOOKBACK_DAYS
+    since = datetime.now(UTC) - timedelta(days=days)
     try:
         ids = await box.search_ids(query, max_results=200, after=since)
-        print(f"threads matching {query!r} (90 days): {len(ids)}{'+' if len(ids) == 200 else ''}")
+        more = "+" if len(ids) == 200 else ""
+        print(f"threads matching {query!r} ({days} days): {len(ids)}{more}")
         both = await box.search_ids_any([query, "newsletter OR receipt"], 200, since)
         print(f"threads matching it OR 'newsletter OR receipt': {len(both)}")
         hits = await box.search(query, max_results=5, after=since)

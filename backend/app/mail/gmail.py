@@ -164,7 +164,7 @@ class GmailMailbox:
         ids: list[str] = []
         page_token = None
         while len(ids) < max_results:
-            params: dict[str, Any] = {"q": q, "maxResults": min(100, max_results - len(ids))}
+            params: dict[str, Any] = {"q": q, "maxResults": min(500, max_results - len(ids))}
             if page_token:
                 params["pageToken"] = page_token
             body = await self._get("/threads", params)

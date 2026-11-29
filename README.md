@@ -32,11 +32,13 @@ cd backend && PYTHONPATH=. uv run python scripts/probe_agent_model.py "Qwen/Qwen
 
 Prices for cost tracking and budgets live in `backend/app/agent/prices.yaml`.
 
-**Speed.** The defaults aim for a build in about a minute:
+**Speed.** The defaults aim for a build in about a minute when a request matches a few dozen threads:
 - a fast model (`Qwen/Qwen3.8-27B` on Nebius, with nScale as `LLM_FALLBACK_MODEL` when the main one keeps failing) and `LLM_REASONING_EFFORT=none` (the model answers without a thinking pass; `low` is better but several times slower);
 - a design phase limited to 8 searches and 10 sampled threads;
 - email batches read in parallel (`PROCESS_CONCURRENCY`), with the app written at the same time;
-- the newest `BUILD_MAX_THREADS=80` matching threads.
+- searches over the last `LOOKBACK_DAYS=1825` days (5 years), reading the newest `BUILD_MAX_THREADS=500` matching threads.
+
+Every thread read goes to the LLM, so cost and build time grow with the threads a request matches (about $0.0024 a thread at 80 threads, `docs/report`; more as the records grow). `MAX_USD_PER_RUN=6` leaves room for a full build: a build that passes it fails. Outlook search returns at most 1,000 matching messages per query.
 
 A stronger, slower model (for example `zai-org/GLM-5.3:deepinfra`) gives better records but takes minutes.
 

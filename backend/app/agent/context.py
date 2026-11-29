@@ -88,8 +88,8 @@ class RunContext:
     guide_changed: bool = False
     data_changed: bool = False
     finish_summary: str | None = None
-    lookback_days: int = 90
-    max_build_threads: int = 150
+    lookback_days: int = 1825
+    max_build_threads: int = 500
     inline_max_chars: int = 120_000
     # message id -> date, for the newest-wins guard during parallel backfill
     message_dates: dict[str, datetime] = field(default_factory=dict)

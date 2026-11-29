@@ -115,3 +115,29 @@ async def test_search_ids_any_is_one_combined_search():
     searches = [r for r in seen if r.url.path.endswith("/threads")]
     assert ids == ["aaa111", "bbb222"]
     assert [r.url.params["q"] for r in searches][-1] == "((from:shop) OR (subject:order))"
+
+
+async def test_search_ids_pages_500_at_a_time_back_to_the_window():
+    """A build reaches years back: ids come 500 per request (Gmail's maximum), with the
+    window's start as `after:`, until the build's limit."""
+    seen: list = []
+
+    def paged(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        start = int(request.url.params.get("pageToken") or 0)
+        size = int(request.url.params["maxResults"])
+        page = [{"id": f"t{i}"} for i in range(start, min(start + size, 2000))]
+        more = {"nextPageToken": str(start + size)} if start + size < 2000 else {}
+        return httpx.Response(200, json={"threads": page, **more})
+
+    class Fresh:
+        async def get(self, force_refresh=False):
+            return "fresh"
+
+    box = GmailMailbox(Fresh(), transport=httpx.MockTransport(paged))
+    after = dt("2021-11-29T00:00:00Z")
+    ids = await box.search_ids("invoice", max_results=1200, after=after)
+    await box.aclose()
+    assert len(ids) == 1200 and ids[0] == "t0" and ids[-1] == "t1199"
+    assert [int(r.url.params["maxResults"]) for r in seen] == [500, 500, 200]
+    assert seen[0].url.params["q"] == f"(invoice) after:{int(after.timestamp())}"

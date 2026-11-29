@@ -76,13 +76,17 @@ class Settings(BaseSettings):
     # as fast). On Together "low" reasons as much as the default. Set "" to restore it.
     UI_REASONING_EFFORT: str = "none"
     UI_MAX_ATTEMPTS: int = 3  # first design + fixes after failed app checks
-    MAX_USD_PER_RUN: float = 3.0
+    # A whole build reading BUILD_MAX_THREADS threads must fit: a build that passes it fails.
+    MAX_USD_PER_RUN: float = 6.0
     MAX_USD_PER_DAY: float = 15.0
 
     # --- Agent / flows ---
     SYNC_INTERVAL_MIN: int = 10
-    LOOKBACK_DAYS: int = 90
-    BUILD_MAX_THREADS: int = 80
+    # How far back searches reach (5 years), and how many matching threads a build reads
+    # at most, the newest first. The search is cheap, but every thread read goes to the LLM:
+    # a build's cost and time grow with BUILD_MAX_THREADS (keep MAX_USD_PER_RUN above it).
+    LOOKBACK_DAYS: int = 1825
+    BUILD_MAX_THREADS: int = 500
     # How long a build waits for the user's setup answers (questions, layouts), seconds.
     SETUP_WAIT_SECONDS: int = 120
     BATCH_THREADS: int = 6
