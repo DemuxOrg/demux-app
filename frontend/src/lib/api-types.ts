@@ -1495,6 +1495,11 @@ export interface components {
             oauth: ("gmail" | "outlook" | "imap") | null;
             /** Verified */
             verified: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "preset" | "mx" | "autoconfig" | "ispdb" | "srv" | "probe" | "guess";
         };
         /**
          * MailboxRead

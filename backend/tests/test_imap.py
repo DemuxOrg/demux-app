@@ -337,7 +337,7 @@ def test_any_private_address_in_the_answer_is_refused(monkeypatch):
         lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", a_) for a_ in answers],
     )
     with pytest.raises(ImapConnectError) as e:
-        imap._vetted_address("mail.example.com", 993, allow_private=False)
+        imap.vetted_address("mail.example.com", 993, allow_private=False)
     assert e.value.code == "blocked_host"
 
 
@@ -347,7 +347,7 @@ def test_public_address_is_pinned(monkeypatch):
         "getaddrinfo",
         lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.4.4", 993))],
     )
-    assert imap._vetted_address("imap.example.com", 993, allow_private=False) == "8.8.4.4"
+    assert imap.vetted_address("imap.example.com", 993, allow_private=False) == "8.8.4.4"
 
 
 def test_unknown_host_is_unreachable(monkeypatch):

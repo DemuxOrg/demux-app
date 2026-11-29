@@ -11,8 +11,9 @@ has its own connection and its own credentials, isolated from the user's other o
   switches to another mailbox; a workspace without a connection may take any.
 - `connect_imap`: the IMAP form, for the next workspace or to reconnect one (same
   rule: same server and username). It signs in first, so a wrong password or server is
-  reported at once and never saved. `imap_settings` suggests the server for an address
-  (app/mail/imap_presets.py, plus a TLS probe of `imap.` / `mail.<domain>`). Both are
+  reported at once and never saved. `imap_settings` finds the server for an address the
+  way mail clients do (app/mail/discovery.py: presets, MX, autoconfig, ISPDB, SRV, a
+  TLS probe). Both are
   rate limited per user (in this process): the form must not become a way to try
   passwords against mail servers.
 - `disconnect`: forgets the tokens (or password). A waiting connection is deleted; a
@@ -24,6 +25,7 @@ HARD RULE: every query filters by `user_id`; another user's connection is 404.
 """
 
 import asyncio
+import logging
 import re
 import ssl
 import time
@@ -39,11 +41,13 @@ from app.auth.crypto import encrypt
 from app.auth.oauth import Identity, TokenSet
 from app.core.config import settings
 from app.core.errors import AppError, NotFoundError, ValidationError
-from app.mail import imap, imap_presets
+from app.mail import discovery, imap, imap_presets
 from app.mail.base import Mailbox
 from app.models.connection import MailConnection, MailProvider
 from app.models.user import User
 from app.models.workspace import Workspace
+
+logger = logging.getLogger(__name__)
 
 
 class MailNotConnectedError(AppError):
@@ -267,7 +271,8 @@ class ImapSettings:
     note: str | None
     help_url: str | None
     oauth: MailProvider | None  # a configured provider button that reads this inbox
-    verified: bool  # the server answered TLS on its port (or is a known preset)
+    verified: bool  # found by a lookup (False: only a guess, the user should check it)
+    source: discovery.Source  # which lookup answered
 
 
 def _rate_limit(kind: str, user_id: uuid.UUID) -> None:
@@ -312,31 +317,27 @@ def imap_account_id(server: ImapServer) -> str:
 async def imap_settings(user_id: uuid.UUID, email: str) -> ImapSettings:
     """What the IMAP form should start with for this address."""
     _rate_limit("settings", user_id)
-    preset = imap_presets.preset_for(email)
-    oauth = preset.oauth if preset and preset.oauth in configured_providers() else None
-    if preset is not None:
-        server = (
-            ImapServer(preset.host, preset.port, preset.security, email)
-            if preset.host and preset.login != "unsupported"
-            else None
-        )
-        return ImapSettings(
-            server, preset.name, preset.login, preset.note, preset.help_url, oauth, True
-        )
-    domain = imap_presets.domain_of(email)
-    candidates = [f"imap.{domain}", f"mail.{domain}"]
-    ctx = _ssl_context()
-    answers = await asyncio.gather(
-        *(
-            asyncio.to_thread(
-                imap.probe_tls, host, allow_private=settings.imap_allow_private, ssl_context=ctx
-            )
-            for host in candidates
-        )
+    found = await discovery.discover(
+        email, allow_private=settings.imap_allow_private, ssl_context=_ssl_context()
     )
-    found = next((h for h, ok in zip(candidates, answers, strict=True) if ok), None)
-    server = ImapServer(found or candidates[0], 993, "ssl", email)
-    return ImapSettings(server, None, "password", None, None, None, found is not None)
+    p = found.preset
+    server = (
+        ImapServer(p.host, p.port, p.security, found.username)
+        if p.host and p.login != "unsupported"
+        else None
+    )
+    named = found.source in ("preset", "mx", "autoconfig", "ispdb")
+    logger.info("imap settings: user=%s source=%s", user_id, found.source)
+    return ImapSettings(
+        server=server,
+        provider_name=p.name if named else None,
+        login=p.login,
+        note=p.note,
+        help_url=p.help_url,
+        oauth=p.oauth if p.oauth in configured_providers() else None,
+        verified=found.verified,
+        source=found.source,
+    )
 
 
 def _store_imap(conn: MailConnection, email: str, server: ImapServer, password: str) -> None:

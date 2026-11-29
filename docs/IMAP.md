@@ -13,11 +13,24 @@ IMAP has no OAuth step, so Demux signs in like a desktop mail app does. The prot
 | Outlook.com, Hotmail, Microsoft 365 | No passwords: use "Continue with Microsoft" |
 | Proton Mail, Tuta | No IMAP that a server can reach |
 
-The form knows the common providers (`backend/app/mail/imap_presets.py`). For those it asks for an app password, links to where to make one, or points to the Google/Microsoft button. For other domains it suggests `imap.<domain>`, or `mail.<domain>` if only that one answers TLS on port 993. The user can change the server, port, security and username.
+## Finding the server
+
+The form has two steps, like a mail app: the user types the address, Demux finds the server (`backend/app/mail/discovery.py`), then asks for whatever that inbox needs. Discovery follows Thunderbird's order and stops at the first answer:
+
+1. **Known providers** by domain (`imap_presets.PRESETS`: gmail.com, yahoo.com, icloud.com, ...). No network.
+2. **MX records** against known mail hosts (`imap_presets.MX_PRESETS`). This catches company domains: Google Workspace and Microsoft 365 get their provider's button (no password), Zoho, Namecheap, Titan, IONOS, GoDaddy, OVH and others get their fixed IMAP server, and forwarding services (Cloudflare Email Routing, ImprovMX, Forward Email) are flagged as having no mailbox.
+3. **The provider's own config file**: `https://autoconfig.<domain>/mail/config-v1.1.xml`, then `https://<domain>/.well-known/autoconfig/mail/config-v1.1.xml`. The domain is user input, so the request goes only to a vetted public address (pinned, TLS checked against the name, no redirects, 200 KB cap). The address is never sent.
+4. **Mozilla's ISPDB** (`autoconfig.thunderbird.net`), the database Thunderbird uses: for the domain, then for the MX host's own domain (small ISPs). Only the domain is sent, never the address.
+5. **SRV records** (RFC 6186): `_imaps._tcp.<domain>` (TLS), then `_imap._tcp.<domain>` (STARTTLS).
+6. **A probe**: `imap.<domain>`, `mail.<domain>` and the first MX hosts, checked for TLS with a valid certificate on 993. Otherwise `imap.<domain>` is offered as a guess, the server fields open, and the form says it couldn't find the server.
+
+Steps 2 to 5 run in parallel, and each lookup gives up after 3 to 4 seconds. Config files with cleartext-only servers, non-IMAP ports, or DTD/entity declarations are ignored. The response's `source` says which step answered; the log has the same (never the address or the domain).
+
+Gmail and Google Workspace show the Google button first, with "Use an app password instead" for accounts where an admin blocks third-party sign-in. Microsoft 365 shows only the Microsoft button, since it refuses passwords over IMAP. The user can always change the server, port, security and username.
 
 ## How it fits together
 
-- **Connect:** `POST /api/v1/me/mailboxes/imap/settings` suggests the server for an address. `POST /api/v1/me/mailboxes/imap` signs in (LOGIN, then EXAMINE INBOX) and saves the inbox only if that works, so a wrong password shows up at once in the form. With `workspace_id` it reconnects that workspace's inbox, which must be the same server and username. Both routes need access (402 otherwise), and each is limited to 10 tries per user per 15 minutes, so the form can't be used to guess passwords.
+- **Connect:** `POST /api/v1/me/mailboxes/imap/settings` finds the server for an address (above). `POST /api/v1/me/mailboxes/imap` signs in (LOGIN, then EXAMINE INBOX) and saves the inbox only if that works, so a wrong password shows up at once in the form. With `workspace_id` it reconnects that workspace's inbox, which must be the same server and username. Both routes need access (402 otherwise), and each is limited to 10 tries per user per 15 minutes, so the form can't be used to guess passwords.
 - **Storage:** `mail_connections` with `provider = imap` and `imap_host`, `imap_port`, `imap_security`, `imap_username`. The password is Fernet-encrypted in `refresh_token_enc` (`MailConnection.password_enc` is the same column). It never leaves the backend, and admin pages never show the server.
 - **Network safety:** the server name is user input, so `connect` (`backend/app/mail/imap.py`) resolves it, refuses it if any address is private, loopback, link-local or otherwise non-public, and connects to the vetted address (no second DNS lookup). Only ports 993 (TLS) and 143 (STARTTLS) are accepted. Certificates are always verified, and STARTTLS is required on 143, so a password never travels in clear.
 - **Reading:** `ImapMailbox` has the same interface as the Gmail and Outlook mailboxes. It is read-only by construction: EXAMINE, never SELECT; `BODY.PEEK`, so unread mail stays unread; no STORE, COPY or EXPUNGE. It searches the `\All` folder when there is one, otherwise every folder except junk, trash and drafts.

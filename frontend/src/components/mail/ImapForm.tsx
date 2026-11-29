@@ -5,19 +5,19 @@
  * (theme.md §8, 1b). The backend signs in before it saves anything, so a wrong password
  * or server is reported here, never discovered later by a failed build.
  *
- * - `ImapForm` (the create page): email and password; once the email is entered the
- *   backend suggests the server (a preset, or `imap.`/`mail.<domain>` if it answers) and
- *   says what the provider wants: an app password (a note with the link to make one),
- *   its own button (Gmail, Outlook), or nothing Demux can use (Proton, Tuta). "Change"
- *   shows the server, port, security and username.
+ * - `ImapForm` (the create page), two steps like a mail app: the email, then (once the
+ *   backend found the mail server, app/mail/discovery.py) what that inbox needs: its
+ *   provider's button (Gmail, Outlook, or a company domain on Google Workspace or
+ *   Microsoft 365), an app password (with the link to make one), a password, or nothing
+ *   Demux can read (Proton, Tuta, a forwarding service). The server stays one line with
+ *   "Change"; its fields open by themselves only when nothing was found.
  * - `ImapReconnect` (profile row, workspace banner): the password only; the server and
  *   username stay the ones the workspace already reads.
  */
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { type FormEvent, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
-import { Spinner } from "@/components/ui/Spinner";
 import {
   api,
   ApiError,
@@ -27,6 +27,7 @@ import {
   type MailProvider,
   type Me,
 } from "@/lib/api";
+import { PROVIDERS } from "@/lib/mail";
 import { ProviderButton } from "./ProviderButton";
 
 type Security = "ssl" | "starttls";
@@ -47,6 +48,9 @@ function failure(e: unknown): string {
   return "Couldn't reach Demux. Try again.";
 }
 
+const NOTE = "rounded-sm px-4 py-3 text-sm";
+const TEXT_BUTTON = "shrink-0 rounded font-medium text-ink hover:underline";
+
 export function ImapForm({
   providers,
   onConnected,
@@ -57,6 +61,7 @@ export function ImapForm({
   onBack: () => void;
 }) {
   const id = useId();
+  const [step, setStep] = useState<"email" | "signin">("email");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [settings, setSettings] = useState<ImapSettings | null>(null);
@@ -65,63 +70,73 @@ export function ImapForm({
   const [security, setSecurity] = useState<Security>("ssl");
   const [username, setUsername] = useState("");
   const [editing, setEditing] = useState(false); // the server fields are shown
-  const [looking, setLooking] = useState(false);
+  const [passwordInstead, setPasswordInstead] = useState(false); // skip the button
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const looked = useRef(""); // the address the settings are for
+  const looked = useRef(""); // the address `settings` is for
 
-  async function lookup(address: string): Promise<string | null> {
-    const value = address.trim();
-    if (!ADDRESS.test(value)) return null;
-    if (looked.current === value) return host || null;
-    looked.current = value;
-    setLooking(true);
-    try {
-      const found = await api.imapSettings(value);
-      setSettings(found);
-      if (found.server) {
-        setHost(found.server.host);
-        setPort(found.server.port);
-        setSecurity(found.server.security);
-      }
-      if (!found.verified) setEditing(true); // a guess: let them check it
-      return found.server?.host ?? null;
-    } catch (e) {
-      if (handleAuthError(e)) return null;
-      setSettings(null);
-      const guess = `imap.${value.split("@")[1].toLowerCase()}`;
-      setHost((h) => h || guess);
-      setEditing(true);
-      return host || guess;
-    } finally {
-      setLooking(false);
-    }
-  }
-
-  async function submit(e: FormEvent) {
+  /** Step 1: find the mail server for the address (once per address). */
+  async function find(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!ADDRESS.test(email.trim())) {
+    const value = email.trim();
+    if (!ADDRESS.test(value)) {
       setError("Enter the inbox's email address.");
       return;
     }
-    const server = host || (await lookup(email));
-    if (!server) {
+    if (looked.current !== value) {
+      setBusy(true);
+      try {
+        const found = await api.imapSettings(value);
+        setSettings(found);
+        setHost(found.server?.host ?? "");
+        setPort(found.server?.port ?? 993);
+        setSecurity(found.server?.security ?? "ssl");
+        const login = found.server?.username ?? "";
+        setUsername(login.toLowerCase() === value.toLowerCase() ? "" : login);
+        setEditing(!found.verified); // a guess: let them check it
+      } catch (err) {
+        if (handleAuthError(err)) return;
+        if (err instanceof ApiError && err.status === 429) {
+          setError(err.message);
+          return;
+        }
+        setSettings(null); // the lookup failed: they enter the server themselves
+        setHost(`imap.${value.split("@")[1].toLowerCase()}`);
+        setPort(993);
+        setSecurity("ssl");
+        setUsername("");
+        setEditing(true);
+      } finally {
+        setBusy(false);
+      }
+      looked.current = value;
+      setPasswordInstead(false);
+    }
+    setStep("signin");
+  }
+
+  /** Step 2: sign in (the backend checks the password before saving the inbox). */
+  async function connect(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!host.trim()) {
       setEditing(true);
       setError("Enter your mail server, like imap.example.com.");
       return;
     }
     setBusy(true);
     try {
-      const me = await api.connectImap({
-        email: email.trim(),
-        password,
-        host: server,
-        port,
-        security,
-        username: username.trim(),
-      });
-      onConnected(me);
+      onConnected(
+        await api.connectImap({
+          email: email.trim(),
+          password,
+          host: host.trim(),
+          port,
+          security,
+          username: username.trim(),
+        }),
+      );
     } catch (err) {
       if (!handleAuthError(err)) setError(failure(err));
     } finally {
@@ -134,178 +149,250 @@ export function ImapForm({
     setSecurity(next);
   }
 
+  const alert = error && (
+    <p role="alert" className={`${NOTE} bg-danger-bg text-danger`}>
+      {error}
+    </p>
+  );
+
+  if (step === "email")
+    return (
+      <form onSubmit={find} className="flex flex-col gap-4" noValidate>
+        {alert}
+        <Field
+          id={`${id}-email`}
+          label="Email"
+          type="email"
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            setError(null);
+          }}
+          placeholder="you@example.com"
+          required
+        />
+        <Button
+          type="submit"
+          loading={busy}
+          disabled={!email.trim()}
+          className="mt-1 w-full justify-center"
+        >
+          Continue
+          <ArrowRight
+            size={18}
+            strokeWidth={2.2}
+            aria-hidden
+            className="dmx-nudge"
+          />
+        </Button>
+        <div className="flex justify-center">
+          <Button
+            type="button"
+            variant="quiet"
+            onClick={onBack}
+            disabled={busy}
+          >
+            Back
+          </Button>
+        </div>
+      </form>
+    );
+
   const login = settings?.login ?? "password";
-  const unsupported = login === "unsupported";
   const oauth =
     settings?.oauth && providers.includes(settings.oauth)
       ? settings.oauth
       : null;
+  const viaButton = !!oauth && !passwordInstead;
+  const nothing =
+    login === "unsupported" ||
+    (login === "oauth" && !oauth) ||
+    !!(settings && !settings.server);
+  const domain = email.trim().split("@")[1]?.toLowerCase() ?? "";
+  const notFound = settings && !settings.verified;
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
-      {error && (
-        <p
-          role="alert"
-          className="rounded-sm bg-danger-bg px-4 py-3 text-sm text-danger"
+    <form onSubmit={connect} className="flex flex-col gap-4" noValidate>
+      {alert}
+      <p className="flex min-w-0 items-center gap-2 text-[15px] font-medium text-ink">
+        <span className="truncate">{email.trim()}</span>
+        <button
+          type="button"
+          onClick={() => {
+            setError(null);
+            setStep("email");
+          }}
+          className={`${TEXT_BUTTON} text-[13px]`}
         >
-          {error}
-        </p>
-      )}
-      <Field
-        id={`${id}-email`}
-        label="Email"
-        type="email"
-        autoComplete="off"
-        spellCheck={false}
-        value={email}
-        onChange={(e) => {
-          setEmail(e.target.value);
-          setError(null);
-        }}
-        onBlur={() => void lookup(email)}
-        placeholder="you@example.com"
-        required
-      />
-      {settings?.note && (
-        <div
-          className={`flex flex-col gap-3 rounded-sm px-4 py-3 text-sm ${
-            unsupported
-              ? "bg-surface-2 text-ink-2"
-              : "bg-violet-soft text-violet-ink"
-          }`}
-        >
-          <p>
-            {settings.note}
-            {settings.help_url && login === "app_password" && (
-              <>
-                {" "}
-                <a
-                  href={settings.help_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-0.5 font-medium underline underline-offset-2"
-                >
-                  Create an app password
-                  <ArrowUpRight size={14} aria-hidden />
-                </a>
-              </>
-            )}
+          Change
+        </button>
+      </p>
+      {viaButton && oauth ? (
+        <div className="flex flex-col gap-3">
+          <p className="text-[15px] text-ink-2">
+            Your inbox is on {settings?.provider_name ?? PROVIDERS[oauth].label}
+            . Connect it with {PROVIDERS[oauth].company}.
           </p>
-          {oauth && <ProviderButton provider={oauth} />}
+          <ProviderButton provider={oauth} />
+          {login === "app_password" && (
+            <p className="text-center text-[13px] text-ink-3">
+              <button
+                type="button"
+                onClick={() => setPasswordInstead(true)}
+                className={TEXT_BUTTON}
+              >
+                Use an app password instead
+              </button>
+            </p>
+          )}
         </div>
-      )}
-      <Field
-        id={`${id}-password`}
-        label={login === "app_password" ? "App password" : "Password"}
-        type="password"
-        autoComplete="off"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        disabled={unsupported}
-        required
-      />
-      {!editing ? (
-        (looking || host) && (
-          <p className="flex min-h-6 items-center gap-2 text-[13px] text-ink-3">
-            {looking ? (
-              <>
-                <Spinner size={14} /> Finding your mail server…
-              </>
-            ) : (
-              <>
-                <span className="truncate">
-                  Server: {host} · {port} · {SECURITY_LABEL[security]}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setEditing(true)}
-                  className="shrink-0 rounded font-medium text-ink hover:underline"
-                >
-                  Change
-                </button>
-              </>
-            )}
-          </p>
+      ) : nothing ? (
+        settings?.note && (
+          <p className={`${NOTE} bg-surface-2 text-ink-2`}>{settings.note}</p>
         )
       ) : (
-        <fieldset className="flex flex-col gap-4">
-          <legend className="sr-only">Server settings</legend>
-          <div className="flex gap-3">
-            <div className="min-w-0 flex-1">
+        <>
+          {notFound ? (
+            <p className={`${NOTE} bg-surface-2 text-ink-2`}>
+              {settings?.note ??
+                `We couldn't find the mail server for ${domain}. Your provider's help pages list it as the IMAP server.`}
+            </p>
+          ) : (
+            settings?.note && (
+              <p className={`${NOTE} bg-violet-soft text-violet-ink`}>
+                {settings.note}
+                {settings.help_url && login === "app_password" && (
+                  <>
+                    {" "}
+                    <a
+                      href={settings.help_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 font-medium underline underline-offset-2"
+                    >
+                      Create an app password
+                      <ArrowUpRight size={14} aria-hidden />
+                    </a>
+                  </>
+                )}
+              </p>
+            )
+          )}
+          <Field
+            id={`${id}-password`}
+            label={login === "app_password" ? "App password" : "Password"}
+            type="password"
+            autoComplete="off"
+            autoFocus
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+          {!editing ? (
+            <p className="flex min-h-6 items-center gap-2 text-[13px] text-ink-3">
+              <span className="truncate">
+                Server: {host} · {port} · {SECURITY_LABEL[security]}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                className={TEXT_BUTTON}
+              >
+                Change
+              </button>
+            </p>
+          ) : (
+            <fieldset className="flex flex-col gap-4">
+              <legend className="sr-only">Server settings</legend>
+              <div className="flex gap-3">
+                <div className="min-w-0 flex-1">
+                  <Field
+                    id={`${id}-host`}
+                    label="Server"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={host}
+                    onChange={(e) => setHost(e.target.value)}
+                    placeholder="imap.example.com"
+                  />
+                </div>
+                <div className="w-24">
+                  <Field
+                    id={`${id}-port`}
+                    label="Port"
+                    inputMode="numeric"
+                    value={String(port)}
+                    onChange={(e) =>
+                      setPort(Number(e.target.value.replace(/\D/g, "")) || 0)
+                    }
+                  />
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span
+                  id={`${id}-security`}
+                  className="text-[13px] font-medium text-ink-2"
+                >
+                  Security
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-labelledby={`${id}-security`}
+                  className="flex gap-1 rounded-full bg-[rgba(12,26,46,.06)] p-1"
+                >
+                  {(["ssl", "starttls"] as const).map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      role="radio"
+                      aria-checked={security === s}
+                      onClick={() => chooseSecurity(s)}
+                      className={`h-10 flex-1 rounded-full text-[14px] font-medium transition-colors duration-150 ease-dmx focus-visible:ring-[3px] focus-visible:ring-violet/25 ${
+                        security === s
+                          ? "bg-surface text-ink shadow-pill"
+                          : "text-ink-2 hover:text-ink"
+                      }`}
+                    >
+                      {SECURITY_LABEL[s]}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <Field
-                id={`${id}-host`}
-                label="Server"
+                id={`${id}-username`}
+                label="Username"
                 autoComplete="off"
                 spellCheck={false}
-                value={host}
-                onChange={(e) => setHost(e.target.value)}
-                placeholder="imap.example.com"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder={email.trim() || "you@example.com"}
+                hint="Only if it isn't your email."
               />
-            </div>
-            <div className="w-24">
-              <Field
-                id={`${id}-port`}
-                label="Port"
-                inputMode="numeric"
-                value={String(port)}
-                onChange={(e) =>
-                  setPort(Number(e.target.value.replace(/\D/g, "")) || 0)
-                }
-              />
-            </div>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <span
-              id={`${id}-security`}
-              className="text-[13px] font-medium text-ink-2"
-            >
-              Security
-            </span>
-            <div
-              role="radiogroup"
-              aria-labelledby={`${id}-security`}
-              className="flex gap-1 rounded-full bg-[rgba(12,26,46,.06)] p-1"
-            >
-              {(["ssl", "starttls"] as const).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  role="radio"
-                  aria-checked={security === s}
-                  onClick={() => chooseSecurity(s)}
-                  className={`h-10 flex-1 rounded-full text-[14px] font-medium transition-colors duration-150 ease-dmx focus-visible:ring-[3px] focus-visible:ring-violet/25 ${
-                    security === s
-                      ? "bg-surface text-ink shadow-pill"
-                      : "text-ink-2 hover:text-ink"
-                  }`}
-                >
-                  {SECURITY_LABEL[s]}
-                </button>
-              ))}
-            </div>
-          </div>
-          <Field
-            id={`${id}-username`}
-            label="Username"
-            autoComplete="off"
-            spellCheck={false}
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder={email.trim() || "you@example.com"}
-            hint="Only if it isn't your email."
-          />
-        </fieldset>
+            </fieldset>
+          )}
+          <Button
+            type="submit"
+            loading={busy}
+            disabled={!password}
+            className="mt-1 w-full justify-center"
+          >
+            Connect
+          </Button>
+        </>
       )}
-      <Button
-        type="submit"
-        loading={busy}
-        disabled={unsupported || !password}
-        className="mt-1 w-full justify-center"
-      >
-        Connect
-      </Button>
       <div className="flex justify-center">
-        <Button type="button" variant="quiet" onClick={onBack} disabled={busy}>
+        <Button
+          type="button"
+          variant="quiet"
+          onClick={() => {
+            setError(null);
+            setStep("email");
+          }}
+          disabled={busy}
+        >
           Back
         </Button>
       </div>

@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.auth.crypto import decrypt
 from app.auth.tokens import ConnectionImapLogin
-from app.mail import imap
+from app.mail import discovery, imap
 from app.mail.base import ReconnectRequired
 from app.mail.imap import ImapConnectError, ImapMailbox
 from app.models import MailConnection, MailProvider
@@ -24,6 +24,21 @@ FORM = {
     "port": 993,
     "security": "ssl",
 }
+
+
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch):
+    """No DNS or HTTP lookups: unknown domains fall through to the probe (test_discovery)."""
+
+    async def no_mx(domain):
+        return [], True
+
+    async def nothing(*a, **k):
+        return None
+
+    monkeypatch.setattr(discovery, "mx_hosts", no_mx)
+    for name in ("srv_target", "fetch_autoconfig", "fetch_ispdb"):
+        monkeypatch.setattr(discovery, name, nothing)
 
 
 @pytest.fixture(autouse=True)
@@ -86,6 +101,21 @@ async def test_gmail_points_to_the_google_button(client):
         await client.post(f"{ME}/mailboxes/imap/settings", json={"email": "a@gmail.com"})
     ).json()
     assert body["oauth"] == "gmail"  # Google is configured in tests
+
+
+async def test_company_domain_on_google_workspace_gets_the_google_button(client, monkeypatch):
+    async def google_mx(domain):
+        return ["smtp.google.com"], True
+
+    monkeypatch.setattr(discovery, "mx_hosts", google_mx)
+    resp = await client.post(f"{ME}/mailboxes/imap/settings", json={"email": "jihad@usedemux.com"})
+    body = resp.json()
+    assert (body["source"], body["provider_name"], body["oauth"]) == (
+        "mx",
+        "Google Workspace",
+        "gmail",
+    )
+    assert body["server"]["host"] == "imap.gmail.com"  # the app-password fallback
 
 
 async def test_provider_without_imap_has_no_server(client):

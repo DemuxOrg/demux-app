@@ -142,7 +142,7 @@ class ImapConnectError(MailboxError):
 # ------------------------------------------------------------------ connecting
 
 
-def _vetted_address(host: str, port: int, allow_private: bool) -> str:
+def vetted_address(host: str, port: int, allow_private: bool) -> str:
     """The address to connect to: refuses names that resolve to non-public addresses."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -199,7 +199,7 @@ def connect(
     timeout: float = TIMEOUT_S,
 ) -> imaplib.IMAP4:
     """A signed-in IMAP connection (blocking). Raises ImapConnectError."""
-    address = _vetted_address(login.host, login.port, allow_private)
+    address = vetted_address(login.host, login.port, allow_private)
     ctx = ssl_context or ssl.create_default_context()
     try:
         if login.security == "ssl":
@@ -286,7 +286,7 @@ def probe_tls(
 ) -> bool:
     """True when `host` answers TLS with a valid certificate on `port` (no sign-in)."""
     try:
-        address = _vetted_address(host, port, allow_private)
+        address = vetted_address(host, port, allow_private)
         ctx = ssl_context or ssl.create_default_context()
         with socket.create_connection((address, port), timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=host):

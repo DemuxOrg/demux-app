@@ -295,6 +295,7 @@ async def imap_settings(body: ImapLookup, user: EntitledUser) -> ImapSettingsRea
         help_url=found.help_url,
         oauth=found.oauth.value if found.oauth else None,
         verified=found.verified,
+        source=found.source,
     )
 
 

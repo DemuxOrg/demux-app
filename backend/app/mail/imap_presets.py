@@ -1,4 +1,5 @@
-"""IMAP settings of well-known providers, by email domain (the connect form's defaults).
+"""IMAP settings of well-known providers: by email domain, and by MX host for custom
+domains (app/mail/discovery.py looks these up first, like mail clients' built-in lists).
 
 Signing in to IMAP takes a password, but many large providers refuse the account
 password over IMAP: they want an *app password* (a separate password generated in the
@@ -11,7 +12,9 @@ for the right thing before the first attempt fails:
 - `unsupported`: no IMAP from a server (Proton only offers it through its Bridge app
   on the user's computer; Tuta has none).
 
-Unknown domains get `imap.<domain>` on port 993 as a guess; the user can change it.
+`MX_PRESETS` recognises where a custom domain's mail is hosted from its MX records:
+Google Workspace and Microsoft 365 (their own buttons), hosts with a fixed IMAP server
+(Zoho, Namecheap, Titan, ...), and forwarding services that hold no mailbox at all.
 """
 
 from dataclasses import dataclass
@@ -46,7 +49,7 @@ OUTLOOK = Preset(
     "Outlook",
     "outlook.office365.com",
     "oauth",
-    note="Microsoft no longer accepts passwords over IMAP. Connect it with Microsoft.",
+    note="Microsoft no longer accepts passwords over IMAP.",
     oauth=MailProvider.OUTLOOK,
 )
 YAHOO = Preset(
@@ -164,17 +167,84 @@ PRESETS: dict[str, Preset] = {
 }
 
 
+# ------------------------------------------------------------------ by MX host
+
+GOOGLE_WORKSPACE = Preset(
+    "Google Workspace",
+    "imap.gmail.com",
+    "app_password",
+    help_url="https://myaccount.google.com/apppasswords",
+    note="Google only accepts an app password over IMAP (it needs 2-Step Verification).",
+    oauth=MailProvider.GMAIL,
+)
+MICROSOFT_365 = Preset(
+    "Microsoft 365",
+    "outlook.office365.com",
+    "oauth",
+    note="Microsoft 365 no longer accepts passwords over IMAP.",
+    oauth=MailProvider.OUTLOOK,
+)
+_ZOHO_NOTE = (
+    "Turn on IMAP access in Zoho Mail's settings. With two-factor sign-in, use an "
+    "app-specific password."
+)
+FORWARDING_NOTE = (
+    "Mail for this domain is forwarded to another inbox, so there is no mailbox to read "
+    "here. Connect the inbox it is forwarded to."
+)
+
+
+def _host(name: str, host: str, login: Login = "password", note: str | None = None) -> Preset:
+    return Preset(name, host, login, note=note)
+
+
+# (MX host suffix, preset), matched on whole labels: `aspmx.l.google.com` is Google,
+# `notgoogle.com` is not.
+MX_PRESETS: list[tuple[str, Preset]] = [
+    ("google.com", GOOGLE_WORKSPACE),
+    ("googlemail.com", GOOGLE_WORKSPACE),
+    ("protection.outlook.com", MICROSOFT_365),
+    ("mx.microsoft", MICROSOFT_365),
+    ("zoho.com", _host("Zoho Mail", "imappro.zoho.com", note=_ZOHO_NOTE)),
+    ("zoho.eu", _host("Zoho Mail", "imappro.zoho.eu", note=_ZOHO_NOTE)),
+    ("zoho.in", _host("Zoho Mail", "imappro.zoho.in", note=_ZOHO_NOTE)),
+    ("zoho.com.au", _host("Zoho Mail", "imappro.zoho.com.au", note=_ZOHO_NOTE)),
+    ("mail.icloud.com", ICLOUD),
+    ("messagingengine.com", FASTMAIL),
+    ("yahoodns.net", YAHOO),
+    ("yandex.net", YANDEX),
+    ("protonmail.ch", PROTON),
+    ("privateemail.com", _host("Namecheap Private Email", "mail.privateemail.com")),
+    ("titan.email", _host("Titan Mail", "imap.titan.email")),
+    ("hostinger.com", _host("Hostinger Email", "imap.hostinger.com")),
+    ("ionos.com", _host("IONOS", "imap.ionos.com")),
+    ("ionos.de", _host("IONOS", "imap.ionos.de")),
+    ("ionos.co.uk", _host("IONOS", "imap.ionos.co.uk")),
+    ("secureserver.net", _host("GoDaddy Email", "imap.secureserver.net")),
+    ("mail.ovh.net", _host("OVHcloud", "ssl0.ovh.net")),
+    ("emailsrvr.com", _host("Rackspace Email", "secure.emailsrvr.com")),
+    ("migadu.com", _host("Migadu", "imap.migadu.com")),
+    ("mailbox.org", _host("mailbox.org", "imap.mailbox.org")),
+    (
+        "mx.cloudflare.net",
+        Preset("Cloudflare Email Routing", None, "unsupported", note=FORWARDING_NOTE),
+    ),
+    ("improvmx.com", Preset("ImprovMX", None, "unsupported", note=FORWARDING_NOTE)),
+    ("forwardemail.net", Preset("Forward Email", None, "unsupported", note=FORWARDING_NOTE)),
+]
+
+
+def preset_for_mx(mx_host: str) -> Preset | None:
+    host = mx_host.lower().rstrip(".")
+    for suffix, preset in MX_PRESETS:
+        if host == suffix or host.endswith("." + suffix):
+            return preset
+    return None
+
+
 def domain_of(email: str) -> str:
     return email.rsplit("@", 1)[-1].strip().lower().rstrip(".")
 
 
 def preset_for(email: str) -> Preset | None:
     return PRESETS.get(domain_of(email))
-
-
-def guess(email: str) -> Preset:
-    """The preset for this address, else `imap.<domain>` on 993 (the most common)."""
-    preset = preset_for(email)
-    if preset is not None:
-        return preset
-    return Preset(domain_of(email), f"imap.{domain_of(email)}", "password")

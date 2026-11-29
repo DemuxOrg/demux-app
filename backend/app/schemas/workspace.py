@@ -93,7 +93,10 @@ class ImapSettingsRead(BaseModel):
     note: str | None
     help_url: str | None  # where to create an app password
     oauth: MailProviderId | None  # a provider button on this server that reads this inbox
-    verified: bool  # the server answered on that port (False: a guess, check it)
+    verified: bool  # found by a lookup (False: only a guess, the user should check it)
+    # Which lookup answered: a known provider, MX records, the provider's autoconfig,
+    # Mozilla's ISPDB, SRV records, a TLS probe, or a plain guess.
+    source: Literal["preset", "mx", "autoconfig", "ispdb", "srv", "probe", "guess"]
 
 
 class ImapConnect(BaseModel):
