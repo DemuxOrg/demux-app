@@ -126,10 +126,25 @@ class DailyCount(_Out):
     count: int | None  # None: not counted that day
 
 
+class AdminAllowance(_Out):
+    """The user's new workspaces this month (counts and a date only)."""
+
+    limit: int  # 5 plus `extra`
+    used: int  # created this calendar month (UTC), deleted ones included
+    remaining: int
+    extra: int  # given by support for this month
+    resets_at: datetime
+
+
+class AdminAllowanceCreate(BaseModel):
+    extra: int = Field(default=5, ge=1, le=50)  # for the current month only
+
+
 class AdminUserDetail(_Out):
     user: AdminUserRow
     mailbox_daily: list[DailyCount]
     workspaces: list[AdminWorkspace]
+    allowance: AdminAllowance
 
 
 class DailyWorkspaceUsage(_Out):

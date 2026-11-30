@@ -13,6 +13,7 @@ export type Me = S["Me"];
 export type Mailbox = S["MailboxRead"];
 export type MailProvider = Mailbox["provider"];
 export type Access = S["AccessInfo"];
+export type NewWorkspaces = S["NewWorkspaces"];
 export type MeUpdate = S["MeUpdate"];
 export type WorkspaceSummary = S["WorkspaceSummary"];
 export type WorkspaceDetail = S["WorkspaceDetail"];
@@ -34,6 +35,7 @@ export type AppRuntime = AppDoc["runtime"];
 export type AdminOverview = S["AdminOverview"];
 export type AdminUserRow = S["AdminUserRow"];
 export type AdminUserDetail = S["AdminUserDetail"];
+export type AdminAllowance = S["AdminAllowance"];
 export type AdminWorkspace = S["AdminWorkspace"];
 export type AdminWorkspaceDetail = S["AdminWorkspaceDetail"];
 export type AdminRun = S["AdminRun"];
@@ -109,8 +111,12 @@ export const api = {
   appShell: (runtime: AppRuntime = "v1") =>
     request<AppShell>(`/app-shell?runtime=${runtime}`, { cache: "no-cache" }),
   listWorkspaces: () => request<WorkspaceSummary[]>("/workspaces"),
-  createWorkspace: (prompt: string) =>
-    post<WorkspaceSummary>("/workspaces", { prompt }),
+  /** `mailProvider`: which connected inbox it reads; required when both are connected. */
+  createWorkspace: (prompt: string, mailProvider?: MailProvider) =>
+    post<WorkspaceSummary>("/workspaces", {
+      prompt,
+      mail_provider: mailProvider ?? null,
+    }),
   getWorkspace: (id: string) => request<WorkspaceDetail>(`/workspaces/${id}`),
   renameWorkspace: (id: string, name: string) =>
     request<WorkspaceSummary>(`/workspaces/${id}`, {
@@ -158,6 +164,9 @@ export const adminApi = {
     request<AdminOverview>(`/admin/overview?days=${days}`),
   users: () => request<AdminUserRow[]>("/admin/users"),
   user: (id: string) => request<AdminUserDetail>(`/admin/users/${id}`),
+  /** Let the user create `extra` more workspaces this month (support). */
+  giveAllowance: (id: string, extra: number) =>
+    post<AdminAllowance>(`/admin/users/${id}/allowance`, { extra }),
   workspace: (id: string, days: AdminRange) =>
     request<AdminWorkspaceDetail>(`/admin/workspaces/${id}?days=${days}`),
   demo: () => request<DemoInboxState>("/admin/demo"),

@@ -5,6 +5,9 @@ reads the connection with its own short DB sessions (the worker holds no long-li
 session), refreshes through the connection's provider (google.py or microsoft.py), and
 stores the new tokens; Microsoft returns a new refresh token every time, which replaces
 the old one. A rejected refresh marks the connection `needs_reconnect`.
+
+Workspaces reading the same inbox share its connection, so a refresh locks the row and
+first checks whether another run already refreshed it.
 """
 
 import uuid
@@ -33,19 +36,20 @@ class ConnectionTokenProvider:
         now = datetime.now(UTC)
         if self._cached and not force_refresh and self._cached[1] > now:
             return self._cached[0]
+        # After a 401, the token we had is stale; one another run stored since is not.
+        stale = self._cached[0] if force_refresh and self._cached else None
         async with self._session_factory() as session:
             conn = await session.get(MailConnection, self._connection_id)
-            if conn is None or conn.needs_reconnect:
-                raise ReconnectRequired("reconnect required")
-            if (
-                not force_refresh
-                and conn.access_token_enc
-                and conn.token_expires_at
-                and conn.token_expires_at > now
-            ):
-                token = decrypt(conn.access_token_enc)
-                self._cached = (token, conn.token_expires_at)
+            token = self._stored(conn, now, force_refresh, stale)
+            if token:
                 return token
+            conn = await session.get(
+                MailConnection, self._connection_id, with_for_update=True, populate_existing=True
+            )
+            token = self._stored(conn, now, force_refresh, stale)
+            if token:
+                return token
+            assert conn is not None
             if not conn.refresh_token_enc:
                 raise ReconnectRequired("no refresh token")
             try:
@@ -61,3 +65,17 @@ class ConnectionTokenProvider:
             await session.commit()
             self._cached = (tokens.access_token, tokens.expires_at)
             return tokens.access_token
+
+    def _stored(
+        self, conn: MailConnection | None, now: datetime, force_refresh: bool, stale: str | None
+    ) -> str | None:
+        """The stored access token if it can be used, else None (refresh)."""
+        if conn is None or conn.needs_reconnect:
+            raise ReconnectRequired("reconnect required")
+        if not conn.access_token_enc or not conn.token_expires_at or conn.token_expires_at <= now:
+            return None
+        token = decrypt(conn.access_token_enc)
+        if force_refresh and (stale is None or token == stale):
+            return None
+        self._cached = (token, conn.token_expires_at)
+        return token

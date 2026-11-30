@@ -12,7 +12,12 @@ from app.models.eval import EvalRun, EvalRunStatus
 from app.models.run import Change, ProcessedMessage, Run, RunKind, RunStatus, Snapshot
 from app.models.usage import LLMCall, MailboxDailyStat
 from app.models.user import User
-from app.models.workspace import Workspace, WorkspaceStatus
+from app.models.workspace import (
+    Workspace,
+    WorkspaceAllowanceGrant,
+    WorkspaceCreation,
+    WorkspaceStatus,
+)
 
 __all__ = [
     "AccessGrant",
@@ -37,5 +42,7 @@ __all__ = [
     "Snapshot",
     "User",
     "Workspace",
+    "WorkspaceAllowanceGrant",
+    "WorkspaceCreation",
     "WorkspaceStatus",
 ]

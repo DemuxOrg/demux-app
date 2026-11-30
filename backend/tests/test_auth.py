@@ -13,6 +13,7 @@ from app.core.config import Env, settings
 from app.models.access import AccessGrant
 from app.models.auth import AuthSession
 from app.models.user import User
+from app.services.workspaces import month_bounds
 
 COOKIE = "demux.session_token"
 
@@ -49,6 +50,7 @@ async def test_session_cookie_resolves_user(client, session):
     )
     client.cookies.set(COOKIE, cookie)
     me = (await client.get("/api/v1/me")).json()
+    _, next_month = month_bounds(datetime.now(UTC))
     assert me == {
         "email": "login@x.example",
         "name": "Rana Haddad",
@@ -59,7 +61,25 @@ async def test_session_cookie_resolves_user(client, session):
         "sample_mailbox": False,
         "is_admin": False,
         "access": {"status": "grant", "ends_at": None, "subscribe_url": None},
+        "new_workspaces": {
+            "limit": 5,
+            "used": 0,
+            "remaining": 5,
+            "resets_at": next_month.isoformat().replace("+00:00", "Z"),
+        },
     }
+
+
+async def test_one_account_per_email_whatever_its_case(session):
+    """better-auth stores emails lowercased; the index refuses another case anyway."""
+    from sqlalchemy.exc import IntegrityError
+
+    session.add(User(email="same@x.example", email_verified=True))
+    await session.flush()
+    async with session.begin_nested():
+        session.add(User(email="Same@X.example", email_verified=True))
+        with pytest.raises(IntegrityError):
+            await session.flush()
 
 
 @pytest.mark.parametrize("kw", [{"verified": False}, {"expires_in": timedelta(seconds=-1)}])

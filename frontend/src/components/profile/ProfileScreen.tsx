@@ -2,11 +2,11 @@
 
 /**
  * Profile (`/profile`, theme.md §8.5): first and last name (saved with PATCH /me; the
- * create page greets the user with the first name), the sign-in email, and every inbox
- * Demux reads, one per workspace (Gmail or Outlook) plus the one waiting for the next
- * workspace: reconnect (the provider sends the user back here; same account only),
- * disconnect (asks first, inline; the workspace stays but stops syncing) or remove.
- * New inboxes are connected on the create page.
+ * create page greets the user with the first name), the sign-in email, and the inboxes
+ * connected to the account, Gmail and/or Outlook (one row per provider): connect,
+ * reconnect (the provider sends the user back here; the same account while a workspace
+ * reads it) or disconnect (asks first, inline, when workspaces read it: they stay but
+ * stop updating until that provider is connected again).
  */
 import { Check, Lock } from "lucide-react";
 import { useState } from "react";
@@ -21,12 +21,14 @@ import {
   ApiError,
   handleAuthError,
   type Mailbox,
+  type MailProvider,
   type Me,
 } from "@/lib/api";
 import {
+  connectMailUrl,
+  mailboxFor,
   PROVIDERS,
   readable,
-  reconnectUrl,
   useMailReturn,
   type MailReturn,
 } from "@/lib/mail";
@@ -188,29 +190,39 @@ function AccountCard({ me }: { me: Me }) {
   );
 }
 
-/** Every inbox Demux reads: one per workspace, plus the one waiting for the next. */
+/** The inboxes connected to the account: one row per provider (theme.md §8.5). */
 function InboxesCard({ me, mail }: { me: Me; mail: MailReturn }) {
+  const providers = (["gmail", "outlook"] as const).filter(
+    (p) =>
+      me.mail_providers.includes(p) ||
+      me.mailboxes.some((m) => m.provider === p),
+  );
   return (
     <section className={`${card} flex flex-col`} aria-labelledby="inboxes">
       <h2 id="inboxes" className="text-[15px] font-semibold">
         Inboxes
       </h2>
       <p className="mt-1 text-[13px] text-ink-3">
-        Each workspace reads its own inbox.
+        Connect Gmail, Outlook or both. Each workspace reads one of them.
       </p>
-      {me.mailboxes.length === 0 ? (
+      {providers.length === 0 ? (
         <p className="py-4 text-sm text-ink-2">
-          No inbox yet. You connect one when you create a workspace.
+          Inbox connection isn&apos;t set up on this server yet.
         </p>
       ) : (
         <ul className="mt-2 flex flex-col divide-y divide-line-soft">
-          {me.mailboxes.map((m) => (
-            <InboxRow
-              key={m.id}
-              mailbox={m}
-              justConnected={mail.connected && mail.provider === m.provider}
-            />
-          ))}
+          {providers.map((p) => {
+            const m = mailboxFor(me.mailboxes, p);
+            return m ? (
+              <InboxRow
+                key={p}
+                mailbox={m}
+                justConnected={mail.connected && mail.provider === p}
+              />
+            ) : (
+              <MissingRow key={p} provider={p} />
+            );
+          })}
         </ul>
       )}
       {mail.error && (
@@ -229,6 +241,35 @@ function InboxesCard({ me, mail }: { me: Me; mail: MailReturn }) {
   );
 }
 
+/** "A", "A and B", "A, B and C". */
+function names(list: string[]): string {
+  return list.length < 2
+    ? (list[0] ?? "")
+    : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
+/** A provider the server can connect, not connected yet. */
+function MissingRow({ provider }: { provider: MailProvider }) {
+  return (
+    <li className="flex items-center gap-4 py-4">
+      <ProviderMark provider={provider} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <p className="truncate text-[15px] font-medium">
+          {PROVIDERS[provider].label}
+        </p>
+        <p className="text-[13px] text-ink-3">Not connected</p>
+      </div>
+      <ButtonLink
+        href={connectMailUrl(provider, { next: "profile" })}
+        external
+        variant="quiet"
+      >
+        Connect
+      </ButtonLink>
+    </li>
+  );
+}
+
 function InboxRow({
   mailbox: m,
   justConnected,
@@ -240,15 +281,15 @@ function InboxRow({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const waiting = m.workspace_id === null;
   const label = PROVIDERS[m.provider].label;
+  const used = m.workspace_names;
 
   async function disconnect() {
     setBusy(true);
     setError(null);
     try {
       await api.disconnectMailbox(m.id);
-      await reload(); // the sidebar, the create page and the workspace follow
+      await reload(); // the sidebar, the create page and the workspaces follow
       setConfirming(false);
     } catch (err) {
       if (!handleAuthError(err))
@@ -268,12 +309,10 @@ function InboxRow({
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <p className="truncate text-[15px] font-medium">{m.email}</p>
         <p className="truncate text-[13px] text-ink-3">
-          {waiting ? "Ready for your next workspace" : m.workspace_name}
+          {used.length ? `Read by ${names(used)}` : "No workspace reads it yet"}
         </p>
         {m.needs_reconnect ? (
           <p className="text-[13px] text-danger">Needs reconnecting</p>
-        ) : !m.connected ? (
-          <p className="text-[13px] text-ink-3">Disconnected</p>
         ) : (
           justConnected && (
             <p className="flex items-center gap-1.5 text-[13px] text-violet-ink">
@@ -285,7 +324,9 @@ function InboxRow({
       {confirming ? (
         <div className="flex w-full flex-wrap items-center justify-end gap-3">
           <p className="mr-auto text-[13px] text-ink-2">
-            Disconnect {m.email}? {m.workspace_name} stays but stops updating.
+            Disconnect {m.email}? {names(used)}{" "}
+            {used.length > 1 ? "stop" : "stops"} updating until you connect{" "}
+            {label} again.
           </p>
           <Button
             variant="quiet"
@@ -305,26 +346,22 @@ function InboxRow({
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          {!waiting && !readable(m) && (
+          {!readable(m) && (
             <ButtonLink
-              href={reconnectUrl(m, "profile")}
+              href={connectMailUrl(m.provider, { next: "profile" })}
               external
               variant="quiet"
             >
               Reconnect
             </ButtonLink>
           )}
-          {waiting ? (
-            <Button variant="quiet" loading={busy} onClick={disconnect}>
-              Remove
-            </Button>
-          ) : (
-            m.connected && (
-              <Button variant="quiet" onClick={() => setConfirming(true)}>
-                Disconnect
-              </Button>
-            )
-          )}
+          <Button
+            variant="quiet"
+            loading={busy}
+            onClick={used.length ? () => setConfirming(true) : disconnect}
+          >
+            Disconnect
+          </Button>
         </div>
       )}
       {error && (

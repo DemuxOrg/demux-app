@@ -109,13 +109,13 @@ HTTP request
 | `db/session.py` | The async engine and `get_session` (commit on success, rollback on error). |
 | `models/user.py`, `models/workspace.py` | Table definitions. `models/__init__.py` registers them so Alembic sees them. |
 | `schemas/workspace.py` | Pydantic request/response shapes (`WorkspaceCreate`, `WorkspaceRead`). API boundary only. |
-| `services/workspaces.py` | list / create / get / delete workspaces, the **max 2 per user** rule, and each workspace's own inbox (attached at create). |
+| `services/workspaces.py` | list / create / get / delete workspaces, the **max 2 per user** rule, the **5 new per month** allowance (`workspace_creations`, plus extra from support in `workspace_allowance_grants`), and which of the user's inboxes each one reads (`mail_provider`, chosen at create). |
 | `services/users.py` | The user's first and last name (`PATCH /me`, from the profile page). |
 | `api/deps.py` | `get_current_user`: resolves the better-auth session cookie to a verified user (dev user with Gmail in `ENV=test`). `get_entitled_user`: 402 without access. `get_stripe`: the Stripe client. |
-| `api/routes/auth.py` | Mail connections: `/auth/{google,microsoft}/login?next=` (→ the provider → `/callback`, needs a signed-in user, returns to the page it started from; `&workspace=<id>` reconnects that workspace's inbox, same account only), `GET` / `PATCH /me` (with the user's inboxes) and `DELETE /me/mailboxes/{id}`. |
+| `api/routes/auth.py` | Mail connections: `/auth/{google,microsoft}/login?next=` (→ the provider → `/callback`, needs a signed-in user, returns to the page it started from, or to `&workspace=<id>`; reconnecting an inbox a workspace reads must be the same account), `GET` / `PATCH /me` (with the user's inboxes) and `DELETE /me/mailboxes/{id}`. |
 | `auth/session.py` | Session-cookie lookup in `auth_sessions`, OAuth state. |
 | `auth/google.py`, `auth/microsoft.py`, `auth/oauth.py`, `auth/tokens.py` | Gmail and Outlook OAuth (authorization URL, code exchange, refresh); the shared token set; `ConnectionTokenProvider`, a connection's fresh access token (Microsoft rotates refresh tokens). Setup: `docs/OUTLOOK_SETUP.md`. |
-| `models/connection.py`, `services/connections.py` | `mail_connections`: the one inbox (Gmail or Outlook) each workspace reads, its encrypted tokens; the one waiting for the user's next workspace; reconnect (same account), disconnect, `open_mailbox`. |
+| `models/connection.py`, `services/connections.py` | `mail_connections`: the user's inboxes, at most one Gmail and one Outlook, with their encrypted tokens; `choose` (which one a new workspace reads), `save` (connect or reconnect; the same account while a workspace reads it), disconnect, `open_mailbox`. |
 | `mail/gmail.py`, `mail/outlook.py`, `mail/kql.py` | The two real mailboxes behind the `Mailbox` interface (`mail/base.py`): Gmail REST, Microsoft Graph; Gmail search syntax → KQL for Outlook. |
 | `models/auth.py` | Tables written by better-auth (sessions, password accounts, email codes); owned by Alembic. |
 | `api/routes/health.py` | `GET /api/v1/health` — runs `SELECT 1`, returns 503 if the DB is down. |

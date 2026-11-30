@@ -1,15 +1,16 @@
 "use client";
 
 /**
- * Connecting the inbox a workspace reads, Gmail or Outlook, from the browser. The backend
- * owns both OAuth flows: the page sends the user to `connectMailUrl(...)` (a full-page
- * navigation), the provider sends them back to that page with
- * `?mail=connected&provider=…` or `?error=<code>&provider=…`, which `useMailReturn()`
- * reads once and clears.
+ * Connecting the user's inboxes, Gmail and/or Outlook (one of each, on the account), from
+ * the browser. Each workspace reads one of them. The backend owns both OAuth flows: the
+ * page sends the user to `connectMailUrl(...)` (a full-page navigation), the provider
+ * sends them back to that page with `?mail=connected&provider=…` or
+ * `?error=<code>&provider=…`, which `useMailReturn()` reads once and clears.
  *
- * - For the next workspace (the create page): `connectMailUrl(provider, { next: "new" })`.
- * - To reconnect a workspace's inbox: `{ next: "workspace" | "profile", workspace: id }`.
- *   It must be the account the workspace already reads (`wrong_account` otherwise).
+ * - Connect or reconnect: `connectMailUrl(provider, { next: "new" | "profile" })`, or
+ *   `{ next: "workspace", workspace: id }` to come back to a workspace.
+ * - Reconnecting an inbox a workspace reads must be the same account (`wrong_account`
+ *   otherwise); to switch account, the user disconnects it first.
  */
 import { startTransition, useEffect, useState } from "react";
 import { API_URL, type Mailbox, type MailProvider } from "./api";
@@ -34,14 +35,6 @@ export function connectMailUrl(
   return `${API_URL}/api/v1/auth/${PROVIDERS[provider].path}/login?${params}`;
 }
 
-/** Reconnect a workspace's own inbox (same provider; the account is checked on return). */
-export function reconnectUrl(mailbox: Mailbox, next: MailReturnPage): string {
-  return connectMailUrl(mailbox.provider, {
-    next,
-    workspace: mailbox.workspace_id ?? undefined,
-  });
-}
-
 function errorMessage(code: string, provider: MailProvider | null): string {
   const p = provider ? PROVIDERS[provider] : null;
   const label = p?.label ?? "Your inbox";
@@ -58,11 +51,9 @@ function errorMessage(code: string, provider: MailProvider | null): string {
         ? "Demux needs permission to read your Outlook mail. Accept it on Microsoft's screen and try again."
         : "Demux needs read access to Gmail. Tick the Gmail box on Google's screen and try again.";
     case "wrong_account":
-      return "This workspace reads another account. Sign in with that account to reconnect it.";
+      return `Your workspaces read another ${label} account. Sign in with that account to reconnect it, or disconnect it from your profile first.`;
     case "no_offline_access":
       return `${company} didn't let Demux stay connected. Try again.`;
-    case "not_found":
-      return "That workspace no longer exists.";
     default:
       return `${label} wasn't connected. Try again.`;
   }
@@ -106,11 +97,14 @@ export function useMailReturn(): MailReturn {
   return result;
 }
 
-/** The inbox waiting for the user's next workspace, if any. */
-export function nextMailbox(mailboxes: Mailbox[]): Mailbox | null {
-  return mailboxes.find((m) => m.workspace_id === null) ?? null;
+/** The user's connected inbox for `provider`, if any. */
+export function mailboxFor(
+  mailboxes: Mailbox[],
+  provider: MailProvider | null | undefined,
+): Mailbox | null {
+  return mailboxes.find((m) => m.provider === provider) ?? null;
 }
 
 export function readable(m: Mailbox): boolean {
-  return m.connected && !m.needs_reconnect;
+  return !m.needs_reconnect;
 }

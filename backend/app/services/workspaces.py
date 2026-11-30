@@ -1,29 +1,115 @@
 """Workspace business logic.
 
 Responsible for everything that can be done with workspaces: list, create (enforcing
-the MVP limit of 2 per user, attaching the mailbox it reads, and enqueuing the build),
-get, rename, delete, rebuild. Routes call these functions and stay thin.
+the MVP limit of 2 per user and the monthly allowance, choosing the inbox it reads, and
+enqueuing the build), get, rename, delete, rebuild. Routes call these functions and
+stay thin.
 
-Each workspace reads its own Gmail or Outlook connection (app/services/connections.py):
-creating one takes the connection the user just made on the create page.
+Monthly allowance: at most 5 new workspaces per calendar month (UTC), counted from
+`workspace_creations`, which keeps a row for every workspace created, deleted or not,
+so deleting and creating again can't go around it. Past it, creating answers 409
+`monthly_limit_reached` pointing at support@usedemux.com. Support can then give extra
+for the current month from /admin (`give_extra`, `workspace_allowance_grants`); the
+next month starts at 5 again.
+
+Each workspace reads one of the user's connected inboxes, Gmail or Outlook
+(`mail_provider`, app/services/connections.py). With both connected, creating one
+must say which; deleting one keeps the connection.
 
 HARD RULE: every query filters by `user_id`. A workspace owned by someone else is
 reported as "not found" so its existence is never leaked.
 """
 
 import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.look import build_look_input
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import AppError, ConflictError, NotFoundError
+from app.models.connection import MailProvider
 from app.models.run import ProcessedMessage, RunKind
 from app.models.user import User
-from app.models.workspace import Workspace, WorkspaceStatus, provisional_name
+from app.models.workspace import (
+    Workspace,
+    WorkspaceAllowanceGrant,
+    WorkspaceCreation,
+    WorkspaceStatus,
+    provisional_name,
+)
 from app.services import connections, runs
 
 MAX_WORKSPACES_PER_USER = 2
+NEW_WORKSPACES_PER_MONTH = 5
+SUPPORT_EMAIL = "support@usedemux.com"
+
+
+class MonthlyLimitError(AppError):
+    status_code = 409
+    code = "monthly_limit_reached"
+
+
+@dataclass(frozen=True)
+class MonthlyAllowance:
+    limit: int  # NEW_WORKSPACES_PER_MONTH plus `extra`
+    used: int  # workspaces created this month, deleted ones included
+    resets_at: datetime  # the 1st of next month, 00:00 UTC
+    extra: int = 0  # given by support for this month
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.limit - self.used)
+
+
+def month_bounds(now: datetime) -> tuple[datetime, datetime]:
+    """The calendar month (UTC) containing `now`: its first instant and the next's."""
+    start = now.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if start.month == 12:
+        return start, start.replace(year=start.year + 1, month=1)
+    return start, start.replace(month=start.month + 1)
+
+
+async def monthly_allowance(
+    session: AsyncSession, user_id: uuid.UUID, now: datetime | None = None
+) -> MonthlyAllowance:
+    start, end = month_bounds(now or datetime.now(UTC))
+    used = await session.scalar(
+        select(func.count())
+        .select_from(WorkspaceCreation)
+        .where(
+            WorkspaceCreation.user_id == user_id,
+            WorkspaceCreation.created_at >= start,
+            WorkspaceCreation.created_at < end,
+        )
+    )
+    extra = await session.scalar(
+        select(func.coalesce(func.sum(WorkspaceAllowanceGrant.extra), 0)).where(
+            WorkspaceAllowanceGrant.user_id == user_id,
+            WorkspaceAllowanceGrant.month == start.date(),
+        )
+    )
+    return MonthlyAllowance(NEW_WORKSPACES_PER_MONTH + (extra or 0), used or 0, end, extra or 0)
+
+
+async def give_extra(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    extra: int,
+    granted_by: uuid.UUID | None,
+    now: datetime | None = None,
+) -> MonthlyAllowance:
+    """Support (an admin) lets the user create `extra` more workspaces this month."""
+    now = now or datetime.now(UTC)
+    start, _ = month_bounds(now)
+    session.add(
+        WorkspaceAllowanceGrant(
+            user_id=user_id, month=start.date(), extra=extra, granted_by=granted_by
+        )
+    )
+    await session.flush()
+    return await monthly_allowance(session, user_id, now)
 
 
 async def list_workspaces(session: AsyncSession, user_id: uuid.UUID) -> list[Workspace]:
@@ -43,13 +129,12 @@ async def create_workspace(
     prompt: str,
     name: str | None = None,
     *,
-    connection_id: uuid.UUID | None = None,
+    provider: MailProvider | None = None,
     enqueue_build: bool = True,
 ) -> Workspace:
-    """`connection_id`: the mailbox the workspace reads, one of the user's connections
-    not yet used by a workspace. Default: the one they connected last on the create page."""
-    # Serialize creates per user so concurrent requests can't all pass the limit check
-    # (or take the same connection).
+    """`provider`: which of the user's inboxes the workspace reads. Optional while only
+    one is connected; with both, required (`choose_inbox`)."""
+    # Serialize creates per user so concurrent requests can't all pass the limit check.
     await session.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
     count = await session.scalar(
         select(func.count()).select_from(Workspace).where(Workspace.user_id == user_id)
@@ -58,13 +143,13 @@ async def create_workspace(
         raise ConflictError(
             f"Workspace limit reached: you can have at most {MAX_WORKSPACES_PER_USER} workspaces."
         )
-    if connection_id is not None:
-        conn = await connections.get(session, user_id, connection_id)
-        if conn.workspace_id is not None:
-            raise ConflictError("That mailbox already belongs to another workspace.")
-    else:
-        conn = await connections.next_connection(session, user_id)
-    connections.require_usable(conn, "before creating a workspace")
+    allowance = await monthly_allowance(session, user_id)
+    if allowance.remaining == 0:
+        raise MonthlyLimitError(
+            f"You've created {allowance.used} workspaces this month. Need another one "
+            f"sooner? Email {SUPPORT_EMAIL}."
+        )
+    provider = await connections.choose(session, user_id, provider)
     prompt = prompt.strip()
     workspace = Workspace(
         user_id=user_id,
@@ -73,11 +158,11 @@ async def create_workspace(
         name=(name or "").strip() or provisional_name(prompt),
         prompt=prompt,
         status=WorkspaceStatus.BUILDING if enqueue_build else WorkspaceStatus.DRAFT,
+        mail_provider=provider,
     )
     session.add(workspace)
     await session.flush()
-    if conn is not None:
-        await connections.attach(session, conn, workspace.id)
+    session.add(WorkspaceCreation(user_id=user_id, workspace_id=workspace.id))
     if enqueue_build:
         await runs.enqueue(session, workspace.id, RunKind.BUILD, build_look_input(prompt))
     await session.refresh(workspace)
@@ -128,12 +213,10 @@ async def delete_workspace(
     await session.flush()
 
 
-async def require_mailbox(
-    session: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID, action: str
-) -> None:
-    """Raise unless the worker can read this workspace's mailbox."""
+async def require_mailbox(session: AsyncSession, workspace: Workspace, action: str) -> None:
+    """Raise unless the worker can read this workspace's inbox."""
     connections.require_usable(
-        await connections.for_workspace(session, user_id, workspace_id), action
+        await connections.for_workspace(session, workspace), workspace.mail_provider, action
     )
 
 
@@ -142,7 +225,7 @@ async def rebuild_workspace(
 ) -> Workspace:
     """'Try again' after a failed build: reset content and enqueue a new build."""
     workspace = await get_workspace(session, user_id, workspace_id)
-    await require_mailbox(session, user_id, workspace.id, "first")
+    await require_mailbox(session, workspace, "first")
     await runs.enqueue(session, workspace.id, RunKind.BUILD, build_look_input(workspace.prompt))
     workspace.status = WorkspaceStatus.BUILDING
     workspace.last_error = None

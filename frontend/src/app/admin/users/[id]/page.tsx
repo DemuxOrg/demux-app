@@ -1,9 +1,12 @@
 "use client";
 
-/** One user: who they are, what they asked for, how much mail they get, what they cost. */
+/**
+ * One user: who they are, what they asked for, how much mail they get, what they cost,
+ * and their new workspaces this month (support can give 5 more, theme.md §8.6).
+ */
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
-import { use } from "react";
+import { use, useState } from "react";
 import { EditsList, RunsTable } from "@/components/admin/RunsTable";
 import { CHART_COLORS, TimeChart } from "@/components/admin/TimeChart";
 import {
@@ -23,7 +26,81 @@ import {
   useAdminData,
   usd,
 } from "@/components/admin/ui";
-import { adminApi, timeAgo, type AdminWorkspace } from "@/lib/api";
+import { Button } from "@/components/ui/Button";
+import {
+  adminApi,
+  ApiError,
+  handleAuthError,
+  timeAgo,
+  type AdminAllowance,
+  type AdminWorkspace,
+} from "@/lib/api";
+import { resetDay } from "@/lib/allowance";
+
+const EXTRA = 5;
+
+/** New workspaces this month, and "Give 5 more" when the user asked support. */
+function AllowanceCard({
+  userId,
+  allowance: a,
+  onChange,
+}: {
+  userId: string;
+  allowance: AdminAllowance;
+  onChange: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function give() {
+    setBusy(true);
+    setError(null);
+    try {
+      await adminApi.giveAllowance(userId, EXTRA);
+      onChange();
+    } catch (e) {
+      if (!handleAuthError(e))
+        setError(
+          e instanceof ApiError ? e.message : "Couldn't save. Try again.",
+        );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card
+      title="New workspaces this month"
+      note={`Resets on ${resetDay(a)}. Deleted workspaces count.`}
+      right={
+        <Button variant="quiet" loading={busy} onClick={give}>
+          Give {EXTRA} more
+        </Button>
+      }
+    >
+      <p className="flex flex-wrap items-baseline gap-x-2">
+        <span
+          className={`tabular text-[15px] font-medium ${a.remaining === 0 ? "text-danger" : "text-ink"}`}
+        >
+          {a.used} of {a.limit} used
+        </span>
+        {a.extra > 0 && (
+          <span className="text-[13px] text-ink-3">
+            includes {a.extra} extra from support
+          </span>
+        )}
+      </p>
+      {error && (
+        <p
+          role="alert"
+          className="mt-3 rounded-sm bg-danger-bg px-4 py-3 text-sm text-danger"
+        >
+          {error}
+        </p>
+      )}
+    </Card>
+  );
+}
 
 function WorkspaceCard({ w }: { w: AdminWorkspace }) {
   return (
@@ -81,7 +158,7 @@ export default function AdminUserPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
-  const { data, error, notFound } = useAdminData(`user-${id}`, () =>
+  const { data, error, notFound, reload } = useAdminData(`user-${id}`, () =>
     adminApi.user(id),
   );
 
@@ -128,6 +205,7 @@ export default function AdminUserPage({
           sub="7-day average, whole inbox"
         />
       </Tiles>
+      <AllowanceCard userId={id} allowance={data.allowance} onChange={reload} />
       <Card
         title="Emails received per day"
         note="Whole inbox, counted from message ids only (last 30 finished days)."

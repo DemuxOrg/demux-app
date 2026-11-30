@@ -1,4 +1,4 @@
-/** `/profile`: edit first and last name, see the sign-in email and every inbox Demux reads (one per workspace). */
+/** `/profile`: edit first and last name, see the sign-in email and the inboxes connected to the account (Gmail and/or Outlook). */
 import type { Metadata } from "next";
 import { PageTransition } from "@/components/motion/PageTransition";
 import { ProfileScreen } from "@/components/profile/ProfileScreen";

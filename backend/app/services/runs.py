@@ -168,11 +168,15 @@ async def workspaces_due_for_sync(session: AsyncSession, interval_min: int) -> l
     readable = MailConnection.refresh_token_enc.is_not(None) & MailConnection.needs_reconnect.is_(
         False
     )
-    if settings.uses_fake_mailbox:  # dev: a workspace without a mailbox reads the sample
-        readable = readable | MailConnection.id.is_(None)
+    if settings.uses_fake_mailbox:  # dev: a workspace without an inbox reads the sample
+        readable = readable | Workspace.mail_provider.is_(None)
     rows = await session.execute(
         select(Workspace.id, Workspace.user_id)
-        .outerjoin(MailConnection, MailConnection.workspace_id == Workspace.id)
+        .outerjoin(
+            MailConnection,
+            (MailConnection.user_id == Workspace.user_id)
+            & (MailConnection.provider == Workspace.mail_provider),
+        )
         .where(
             Workspace.status == WorkspaceStatus.READY,
             # Disconnected or expired mailbox: nothing to read until it is reconnected.

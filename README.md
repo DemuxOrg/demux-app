@@ -1,6 +1,6 @@
 # Demux
 
-Turns a user's inbox (Gmail or Outlook) into structured, refreshable workspaces. Each workspace reads its own inbox: you connect Gmail or Outlook, type what you want to see ("show my unpaid invoices and who I owe"), and an agent builds a live view from your mail. The view keeps itself up to date, you can change it by chat, and Undo reverts any change.
+Turns a user's inbox (Gmail or Outlook) into structured, refreshable workspaces. You connect Gmail, Outlook or both to your account, type what you want to see ("show my unpaid invoices and who I owe"), and an agent builds a live view from your mail. The view keeps itself up to date, you can change it by chat, and Undo reverts any change.
 
 Stack: FastAPI + SQLAlchemy (async) + Postgres 17 · Next.js (App Router) + Tailwind · an OpenAI-compatible LLM with tool calling · Playwright (app checks) · `uv`, `pnpm`, `make`.
 
@@ -61,7 +61,7 @@ make worker    # terminal 2 — runs builds, edits and the 10-minute syncs
 make frontend  # terminal 3 — http://localhost:3000
 ```
 
-Open http://localhost:3000 → **Continue with Google** or **Continue with Microsoft** → type a prompt → **Build**. Each workspace connects its own inbox; Profile → Inboxes lists them.
+Open http://localhost:3000 → **Continue with Google** or **Continue with Microsoft** → type a prompt → **Build**. Inboxes are connected once per account (Profile → Inboxes); with both connected, the create page asks which one each workspace reads.
 
 **Without an inbox:** with `ENV=dev`, set `DEV_FAKE_MAILBOX=eval/agent/scenarios/04-client-board-stages/mailbox.json` in `.env`. The path is relative to `backend/`. A workspace created without an inbox then reads that JSON ("Reading the sample mailbox"); workspaces with a real inbox still read it.
 
@@ -88,7 +88,7 @@ Mail **queries** chosen at build time define which mail belongs to the workspace
 
 **Security and privacy:**
 - The generated app runs in a `sandbox="allow-scripts"` iframe with a strict CSP and no network. It talks to the page only through `postMessage`.
-- Google and Microsoft tokens stay in the backend, Fernet-encrypted, one connection per workspace.
+- Google and Microsoft tokens stay in the backend, Fernet-encrypted, one connection per provider per account.
 - Logs contain ids, counts, tool names and costs, never email content.
 
 **Inspecting a workspace:** ⋯ → **Details** shows the prompt, the guide, the queries, and every run with its cost and tokens.

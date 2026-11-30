@@ -17,7 +17,9 @@ The rule lives in one place, `backend/app/services/access.py`, and is used for:
    no account: the form says "There's no Demux subscription for this email" and links to
    the landing page. If the email is unknown, the API asks Stripe once (the webhook can be
    a few seconds behind a fresh checkout). If the API can't answer, sign-up is refused.
-   Since `users.email` is unique, each paid email gets exactly one account.
+   Each paid email gets exactly one account: emails are unique whatever their case
+   (`uq_users_email_lower`), and a second sign-up with the same email is told "There's
+   already an account with this email" instead of better-auth's silent fake success.
 2. **Every app request.** `/workspaces/*` answers 402 `subscription_required` without
    access. The app then shows "Your Demux access has ended" with a Subscribe button and
    "I've subscribed, check again". `/me` stays open so the app can show why.

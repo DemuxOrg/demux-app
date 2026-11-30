@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
+import { allowanceLine } from "@/lib/allowance";
 import type { Mailbox, Me } from "@/lib/api";
 import { readable } from "@/lib/mail";
 import { authClient } from "@/lib/auth-client";
@@ -100,6 +101,11 @@ export function AccountMenu({ onNavigate }: { onNavigate: () => void }) {
                 {workspaces.length} of {MAX_WORKSPACES} workspaces
               </p>
             )}
+            <p
+              className={`tabular ${me.new_workspaces.remaining === 0 ? "text-danger" : ""}`}
+            >
+              {allowanceLine(me.new_workspaces)}
+            </p>
           </div>
           <div className="border-t border-line-soft pt-1">
             <Link
@@ -180,11 +186,10 @@ export function AccountMenu({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
-/** theme.md §7.13: which inboxes the user's workspaces read. */
+/** theme.md §7.13: the inboxes connected to the account. */
 function inboxLine(mailboxes: Mailbox[]): string {
-  const used = mailboxes.filter((m) => m.workspace_id !== null);
-  if (used.some((m) => m.needs_reconnect)) return "An inbox needs reconnecting";
-  const read = [...new Set(used.filter(readable).map((m) => m.email))];
+  if (mailboxes.some((m) => !readable(m))) return "An inbox needs reconnecting";
+  const read = mailboxes.map((m) => m.email);
   if (read.length === 0) return "No inbox connected";
   if (read.length === 1) return `Reading ${read[0]}`;
   return `Reading ${read.length} inboxes`;

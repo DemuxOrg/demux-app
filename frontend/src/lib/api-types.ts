@@ -88,7 +88,8 @@ export interface paths {
         post?: never;
         /**
          * Disconnect Mailbox
-         * @description Disconnect one mailbox. Its workspace stays; syncing pauses until reconnected.
+         * @description Disconnect one inbox. The workspaces reading it stay; they pause until it is
+         *     connected again.
          */
         delete: operations["disconnect_mailbox_api_v1_me_mailboxes__mailbox_id__delete"];
         options?: never;
@@ -401,6 +402,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{user_id}/allowance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give Allowance
+         * @description Let a user create `extra` more workspaces this month (they asked support).
+         */
+        post: operations["give_allowance_api_v1_admin_users__user_id__allowance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/workspaces/{workspace_id}": {
         parameters: {
             query?: never;
@@ -644,6 +665,33 @@ export interface components {
             customers: components["schemas"]["AdminCustomer"][];
         };
         /**
+         * AdminAllowance
+         * @description The user's new workspaces this month (counts and a date only).
+         */
+        AdminAllowance: {
+            /** Limit */
+            limit: number;
+            /** Used */
+            used: number;
+            /** Remaining */
+            remaining: number;
+            /** Extra */
+            extra: number;
+            /**
+             * Resets At
+             * Format: date-time
+             */
+            resets_at: string;
+        };
+        /** AdminAllowanceCreate */
+        AdminAllowanceCreate: {
+            /**
+             * Extra
+             * @default 5
+             */
+            extra: number;
+        };
+        /**
          * AdminCustomer
          * @description A Stripe customer as the access rule sees it. Ids, statuses and dates only.
          */
@@ -813,6 +861,7 @@ export interface components {
             mailbox_daily: components["schemas"]["DailyCount"][];
             /** Workspaces */
             workspaces: components["schemas"]["AdminWorkspace"][];
+            allowance: components["schemas"]["AdminAllowance"];
         };
         /** AdminUserRow */
         AdminUserRow: {
@@ -1387,7 +1436,7 @@ export interface components {
         };
         /**
          * MailboxRead
-         * @description A mail connection: the Gmail or Outlook one workspace reads.
+         * @description A connected inbox, the user's Gmail or Outlook (at most one of each).
          */
         MailboxRead: {
             /**
@@ -1402,12 +1451,8 @@ export interface components {
             provider: "gmail" | "outlook";
             /** Email */
             email: string;
-            /** Workspace Id */
-            workspace_id: string | null;
-            /** Workspace Name */
-            workspace_name: string | null;
-            /** Connected */
-            connected: boolean;
+            /** Workspace Names */
+            workspace_names: string[];
             /** Needs Reconnect */
             needs_reconnect: boolean;
             /**
@@ -1440,6 +1485,7 @@ export interface components {
              * @default false
              */
             is_admin: boolean;
+            new_workspaces: components["schemas"]["NewWorkspaces"];
             access: components["schemas"]["AccessInfo"];
         };
         /** MeUpdate */
@@ -1453,6 +1499,23 @@ export interface components {
         MessageCreate: {
             /** Text */
             text: string;
+        };
+        /**
+         * NewWorkspaces
+         * @description The monthly allowance of new workspaces (app/services/workspaces.py).
+         */
+        NewWorkspaces: {
+            /** Limit */
+            limit: number;
+            /** Used */
+            used: number;
+            /** Remaining */
+            remaining: number;
+            /**
+             * Resets At
+             * Format: date-time
+             */
+            resets_at: string;
         };
         /**
          * PaletteInfo
@@ -1622,8 +1685,8 @@ export interface components {
             prompt: string;
             /** Name */
             name?: string | null;
-            /** Mailbox Id */
-            mailbox_id?: string | null;
+            /** Mail Provider */
+            mail_provider?: ("gmail" | "outlook") | null;
         };
         /** WorkspaceDetail */
         WorkspaceDetail: {
@@ -1666,6 +1729,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Mail Provider */
+            mail_provider?: ("gmail" | "outlook") | null;
             mailbox?: components["schemas"]["MailboxRead"] | null;
         };
         /** WorkspaceRename */
@@ -2479,6 +2544,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminUserDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    give_allowance_api_v1_admin_users__user_id__allowance_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminAllowanceCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAllowance"];
                 };
             };
             /** @description Validation Error */

@@ -1,16 +1,15 @@
-"""Mail connections: the Gmail or Outlook mailbox each workspace reads.
+"""Mail connections: the Gmail and/or Outlook inboxes a user connected to Demux.
 
-A user connects a mailbox on the create page *before* the workspace exists: the OAuth
-callback saves it as their next connection (`workspace_id` NULL, one per user; a new
-one replaces it). Creating a workspace attaches it, so every workspace has its own
-connection and its own tokens, isolated from the user's other workspace.
+Connections belong to the account, at most one per provider: the user connects Gmail,
+Outlook or both once, and each workspace reads one of them (`Workspace.mail_provider`,
+chosen when it is created). Deleting a workspace keeps the connection.
 
-- `save_next`: the OAuth callback for a new workspace.
-- `reconnect`: the OAuth callback for an existing workspace. It must be the account the
-  workspace already reads (same provider and account id), so a workspace never quietly
-  switches to another mailbox; a workspace without a connection may take any.
-- `disconnect`: forgets the tokens. A waiting connection is deleted; a workspace's keeps
-  its provider and address (shown, and required on reconnect); syncing pauses.
+- `save`: the OAuth callback. A provider not connected yet takes any account. One
+  already connected must be the same account again while a workspace reads it, so a
+  workspace never quietly switches mailbox; to switch, the user disconnects it first.
+- `choose`: which inbox a new workspace reads. Asked only when both are connected.
+- `disconnect`: deletes the connection and its tokens. The workspaces that read it stay
+  and pause until that provider is connected again.
 - `open_mailbox`: the Mailbox the worker reads for a connection.
 
 HARD RULE: every query filters by `user_id`; another user's connection is 404.
@@ -42,6 +41,11 @@ class ReconnectRequiredError(AppError):
     code = "reconnect_required"
 
 
+class ChooseInboxError(AppError):
+    status_code = 409
+    code = "choose_inbox"
+
+
 class WrongAccountError(AppError):
     status_code = 409
     code = "wrong_account"
@@ -58,7 +62,7 @@ def usable(conn: MailConnection | None) -> bool:
 
 
 def sample_mailbox() -> bool:
-    """Dev only: workspaces without a connection read DEV_FAKE_MAILBOX."""
+    """Dev only: workspaces without an inbox (`mail_provider` NULL) read DEV_FAKE_MAILBOX."""
     return settings.uses_fake_mailbox
 
 
@@ -71,48 +75,42 @@ def configured_providers() -> list[MailProvider]:
     return out
 
 
-def require_usable(conn: MailConnection | None, action: str) -> None:
-    """Raise unless the worker can read this connection (or the dev sample mailbox).
-    `action` ends the message ("before creating a workspace", "first")."""
-    if conn is None:
+def require_usable(conn: MailConnection | None, provider: MailProvider | None, action: str) -> None:
+    """Raise unless the worker can read `provider`'s inbox (`conn`, the user's connection
+    for it), or the dev sample mailbox when `provider` is None. `action` ends the message
+    ("before creating a workspace", "first")."""
+    if provider is None:
         if sample_mailbox():
             return
         raise MailNotConnectedError(f"Connect Gmail or Outlook {action}.")
-    label = conn.provider.label
-    if not conn.refresh_token_enc:
-        raise MailNotConnectedError(f"Connect {label} {action}.")
+    if conn is None or not conn.refresh_token_enc:
+        raise MailNotConnectedError(f"Connect {provider.label} {action}.")
     if conn.needs_reconnect:
-        raise ReconnectRequiredError(f"Reconnect {label} {action}.")
+        raise ReconnectRequiredError(f"Reconnect {provider.label} {action}.")
 
 
 async def list_for_user(session: AsyncSession, user_id: uuid.UUID) -> list[MailConnection]:
-    """The user's connections: their workspaces' first (oldest workspace first), then
-    the one waiting for their next workspace."""
-    rows = await session.scalars(
-        select(MailConnection)
-        .outerjoin(Workspace, Workspace.id == MailConnection.workspace_id)
-        .where(MailConnection.user_id == user_id)
-        .order_by(MailConnection.workspace_id.is_(None), Workspace.created_at)
-    )
-    return list(rows)
+    """The user's connections, Gmail first."""
+    rows = await session.scalars(select(MailConnection).where(MailConnection.user_id == user_id))
+    return sorted(rows, key=lambda c: list(MailProvider).index(c.provider))
 
 
-async def next_connection(session: AsyncSession, user_id: uuid.UUID) -> MailConnection | None:
-    return await session.scalar(
-        select(MailConnection).where(
-            MailConnection.user_id == user_id, MailConnection.workspace_id.is_(None)
-        )
-    )
-
-
-async def for_workspace(
-    session: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID
+async def for_provider(
+    session: AsyncSession, user_id: uuid.UUID, provider: MailProvider | None
 ) -> MailConnection | None:
+    if provider is None:
+        return None
     return await session.scalar(
         select(MailConnection).where(
-            MailConnection.user_id == user_id, MailConnection.workspace_id == workspace_id
+            MailConnection.user_id == user_id, MailConnection.provider == provider
         )
     )
+
+
+async def for_workspace(session: AsyncSession, workspace: Workspace) -> MailConnection | None:
+    """The connection a workspace reads; None while its provider isn't connected (or in
+    dev, for the sample mailbox)."""
+    return await for_provider(session, workspace.user_id, workspace.mail_provider)
 
 
 async def get(session: AsyncSession, user_id: uuid.UUID, connection_id: uuid.UUID):
@@ -126,8 +124,42 @@ async def get(session: AsyncSession, user_id: uuid.UUID, connection_id: uuid.UUI
     return conn
 
 
+async def workspace_names(
+    session: AsyncSession, user_id: uuid.UUID
+) -> dict[MailProvider, list[str]]:
+    """The names of the user's workspaces reading each provider, oldest first."""
+    rows = await session.execute(
+        select(Workspace.mail_provider, Workspace.name)
+        .where(Workspace.user_id == user_id, Workspace.mail_provider.is_not(None))
+        .order_by(Workspace.created_at)
+    )
+    out: dict[MailProvider, list[str]] = {}
+    for provider, name in rows:
+        out.setdefault(provider, []).append(name)
+    return out
+
+
+async def choose(
+    session: AsyncSession, user_id: uuid.UUID, provider: MailProvider | None
+) -> MailProvider | None:
+    """The inbox a new workspace reads: `provider` if given, else the user's only one.
+    With both connected the user must choose. None: the dev sample mailbox."""
+    action = "before creating a workspace"
+    if provider is None:
+        conns = await list_for_user(session, user_id)
+        if len(conns) > 1:
+            raise ChooseInboxError("Choose Gmail or Outlook for this workspace.")
+        if not conns:
+            require_usable(None, None, action)
+            return None
+        provider = conns[0].provider
+    require_usable(await for_provider(session, user_id, provider), provider, action)
+    return provider
+
+
 async def _lock_user(session: AsyncSession, user_id: uuid.UUID) -> None:
-    """Serialize per user with workspace creation, which takes the waiting connection."""
+    """Serialize per user: two callbacks for the same provider, or a callback and a
+    workspace creation."""
     await session.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
 
 
@@ -140,91 +172,51 @@ def _store_tokens(conn: MailConnection, identity: Identity, tokens: TokenSet) ->
     conn.needs_reconnect = False
 
 
-async def save_next(
+async def save(
     session: AsyncSession,
     user_id: uuid.UUID,
     provider: MailProvider,
     identity: Identity,
     tokens: TokenSet,
 ) -> MailConnection:
-    """The mailbox the user's next workspace will read (replacing any earlier choice)."""
+    """Connect (or reconnect) the user's `provider` inbox."""
     await _lock_user(session, user_id)
-    current = await next_connection(session, user_id)
-    if current is not None and (current.provider, current.account_id) == (
-        provider,
-        identity.account_id,
-    ):
-        _store_tokens(current, identity, tokens)  # same account again: keep its row
-        await session.flush()
-        return current
-    if not tokens.refresh_token:
+    conn = await for_provider(session, user_id, provider)
+    same = conn is not None and conn.account_id == identity.account_id
+    if conn is not None and not same:
+        in_use = await session.scalar(
+            select(Workspace.id)
+            .where(Workspace.user_id == user_id, Workspace.mail_provider == provider)
+            .limit(1)
+        )
+        if in_use is not None:
+            raise WrongAccountError(
+                f"Your workspaces read {conn.email}. Sign in with that {provider.label} "
+                "account, or disconnect it from your profile to use another."
+            )
+    if not tokens.refresh_token and not (same and conn.refresh_token_enc):
         # Without one the worker could read this mailbox for an hour at most.
         raise NoRefreshTokenError(f"{provider.label} did not allow offline access.")
-    if current is not None:
-        await session.delete(current)
-        await session.flush()
-    conn = MailConnection(user_id=user_id, provider=provider, account_id=identity.account_id)
-    _store_tokens(conn, identity, tokens)
-    session.add(conn)
-    await session.flush()
-    return conn
-
-
-async def reconnect(
-    session: AsyncSession,
-    user_id: uuid.UUID,
-    workspace_id: uuid.UUID,
-    provider: MailProvider,
-    identity: Identity,
-    tokens: TokenSet,
-) -> MailConnection:
-    """New tokens for a workspace's mailbox (after it expired or was disconnected)."""
-    workspace = await session.scalar(
-        select(Workspace.id).where(Workspace.id == workspace_id, Workspace.user_id == user_id)
-    )
-    if workspace is None:
-        raise NotFoundError("Workspace not found.")
-    conn = await for_workspace(session, user_id, workspace_id)
     if conn is None:
-        if not tokens.refresh_token:
-            raise NoRefreshTokenError(f"{provider.label} did not allow offline access.")
-        conn = MailConnection(
-            user_id=user_id,
-            workspace_id=workspace_id,
-            provider=provider,
-            account_id=identity.account_id,
-        )
+        conn = MailConnection(user_id=user_id, provider=provider, account_id=identity.account_id)
         session.add(conn)
-    elif (conn.provider, conn.account_id) != (provider, identity.account_id):
-        raise WrongAccountError(
-            f"This workspace reads {conn.email}. Sign in with that {conn.provider.label} "
-            "account to reconnect it."
-        )
-    elif not tokens.refresh_token and not conn.refresh_token_enc:
-        raise NoRefreshTokenError(f"{provider.label} did not allow offline access.")
+    elif not same:
+        conn.account_id = identity.account_id  # no workspace reads it yet: switch account
     _store_tokens(conn, identity, tokens)
     await session.flush()
     return conn
-
-
-async def attach(session: AsyncSession, conn: MailConnection, workspace_id: uuid.UUID) -> None:
-    conn.workspace_id = workspace_id
-    await session.flush()
 
 
 async def disconnect(session: AsyncSession, user_id: uuid.UUID, connection_id: uuid.UUID) -> None:
-    """Forget a connection's tokens. Nothing is revoked at Google or Microsoft: another
-    workspace may read the same account with its own tokens. The user can remove Demux
-    at myaccount.google.com/permissions or account.live.com/consent/Manage."""
+    """Forget a connection and its tokens. Nothing is revoked at Google or Microsoft; the
+    user can remove Demux at myaccount.google.com/permissions or
+    account.live.com/consent/Manage. The workspaces reading it pause."""
     conn = await get(session, user_id, connection_id)
-    if conn.workspace_id is None:
-        await session.execute(delete(MailConnection).where(MailConnection.id == conn.id))
-        return
-    conn.access_token_enc = None
-    conn.refresh_token_enc = None
-    conn.token_expires_at = None
-    conn.needs_reconnect = False
-    await session.flush()
+    await session.execute(
+        delete(MailConnection).where(
+            MailConnection.id == conn.id, MailConnection.user_id == user_id
+        )
+    )
 
 
 # ------------------------------------------------------------------ worker side

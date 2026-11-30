@@ -171,21 +171,18 @@ async def add_mailbox(
     *,
     email: str = "inbox@example.com",
     account_id: str | None = None,
-    workspace_id=None,
 ) -> MailConnection:
-    """A connected mailbox: the user's next workspace's (default) or a workspace's own.
-    Replaces the user's waiting one, like connecting again on the create page."""
+    """A connected inbox on the user's account, replacing their connection for that
+    provider (a user has at most one Gmail and one Outlook)."""
     from sqlalchemy import delete
 
-    if workspace_id is None:
-        await session.execute(
-            delete(MailConnection).where(
-                MailConnection.user_id == user_id, MailConnection.workspace_id.is_(None)
-            )
+    await session.execute(
+        delete(MailConnection).where(
+            MailConnection.user_id == user_id, MailConnection.provider == provider
         )
+    )
     conn = MailConnection(
         user_id=user_id,
-        workspace_id=workspace_id,
         provider=provider,
         email=email,
         account_id=account_id or f"{provider.value}:{email}",

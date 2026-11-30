@@ -135,15 +135,17 @@ async def test_build_keeps_a_name_the_user_chose(session, session_factory, dev_u
 
 
 async def test_no_scheduled_sync_without_a_readable_mailbox(session, dev_user):
+    from app.models import MailProvider
     from app.models.workspace import WorkspaceStatus
     from app.services import connections
 
     ws = Workspace(user_id=dev_user.id, name="orders", prompt="orders")
     ws.status = WorkspaceStatus.READY
+    ws.mail_provider = MailProvider.OUTLOOK
     session.add(ws)
     await session.flush()
-    assert ws.id not in await runs.workspaces_due_for_sync(session, 10)  # no mailbox
-    conn = await add_mailbox(session, dev_user.id, workspace_id=ws.id)
+    assert ws.id not in await runs.workspaces_due_for_sync(session, 10)  # not connected
+    conn = await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK)
     assert ws.id in await runs.workspaces_due_for_sync(session, 10)
     conn.needs_reconnect = True
     await session.flush()
@@ -178,7 +180,6 @@ async def test_daily_budget_survives_deleting_a_workspace(session, session_facto
     await session.flush()
     await delete_workspace(session, dev_user.id, ws1.id)
 
-    await add_mailbox(session, dev_user.id)
     ws2 = await create_workspace(session, dev_user.id, "second")
     run2 = await runs.active_run(session, ws2.id)
     session.add(_llm_call(dev_user.id, 1.0, run_id=run2.id, workspace_id=ws2.id))
@@ -203,7 +204,6 @@ async def test_deleted_run_is_stopped(session, session_factory, dev_user):
     from app.worker import Worker
 
     gone = await create_workspace(session, dev_user.id, "cancel me")
-    await add_mailbox(session, dev_user.id)
     kept = await create_workspace(session, dev_user.id, "keep me")
     gone_run = await runs.active_run(session, gone.id)
     kept_run = await runs.active_run(session, kept.id)
@@ -223,32 +223,27 @@ async def test_deleted_run_is_stopped(session, session_factory, dev_user):
 
 
 async def test_a_run_reads_its_own_workspaces_mailbox(session, session_factory, dev_user):
-    """Gmail in one workspace, Outlook in the other: a sync opens only its own, and an
-    expired Outlook marks only that connection for reconnecting."""
+    """Gmail in one workspace, Outlook in the other: a sync opens only the inbox its
+    workspace reads, and an expired Outlook marks only that connection for reconnecting."""
     from app.mail.base import ReconnectRequired
     from app.models import MailConnection, MailProvider
     from app.models.workspace import WorkspaceStatus
 
-    def ready(name):
+    def ready(provider):
         return Workspace(
             user_id=dev_user.id,
-            name=name,
-            prompt=name,
+            name=provider.value,
+            prompt=provider.value,
             status=WorkspaceStatus.READY,
             config={"queries": ["order"]},
+            mail_provider=provider,
         )
 
-    gmail_ws, outlook_ws = ready("gmail"), ready("outlook")
+    gmail_ws, outlook_ws = ready(MailProvider.GMAIL), ready(MailProvider.OUTLOOK)
     session.add_all([gmail_ws, outlook_ws])
     await session.flush()
-    gmail = await add_mailbox(session, dev_user.id, workspace_id=gmail_ws.id)
-    outlook = await add_mailbox(
-        session,
-        dev_user.id,
-        MailProvider.OUTLOOK,
-        email="me@outlook.com",
-        workspace_id=outlook_ws.id,
-    )
+    gmail = await add_mailbox(session, dev_user.id)
+    outlook = await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK, email="me@outlook.com")
 
     class Expired:
         async def search(self, *a, **kw):
@@ -285,11 +280,18 @@ async def test_a_disconnected_mailbox_fails_the_run_without_reading(
     from app.models.workspace import WorkspaceStatus
     from app.services import connections
 
-    ws = Workspace(user_id=dev_user.id, name="w", prompt="w", status=WorkspaceStatus.READY)
+    ws = Workspace(
+        user_id=dev_user.id,
+        name="w",
+        prompt="w",
+        status=WorkspaceStatus.READY,
+        mail_provider=MailProvider.OUTLOOK,
+    )
     session.add(ws)
     await session.flush()
-    conn = await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK, workspace_id=ws.id)
-    await connections.disconnect(session, dev_user.id, conn.id)
+    conn = await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK)
+    conn_id = conn.id
+    await connections.disconnect(session, dev_user.id, conn_id)
     sync = await runs.enqueue(session, ws.id, RunKind.SYNC)
     await runs.claim_next(session)
     await execute_run(
@@ -299,6 +301,4 @@ async def test_a_disconnected_mailbox_fails_the_run_without_reading(
         session_factory=session_factory,
     )
     await session.refresh(sync)
-    assert sync.error == "mail_not_connected: Outlook is disconnected. Reconnect Outlook."
-    await session.refresh(conn)
-    assert conn.needs_reconnect is False  # disconnected by the user, not expired
+    assert sync.error == "mail_not_connected: Outlook is disconnected. Connect Outlook."
