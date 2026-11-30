@@ -14,7 +14,8 @@
  *   unverified user and emails a code → "Check your email" → the right code verifies
  *   the email and signs in. One account per email: a taken email is refused.
  * - Only an email with access can create an account (a subscription, free access or an
- *   admin; lib/access.ts). A refused email gets a link to start a trial on the landing page.
+ *   admin; lib/access.ts). A refused email gets a link to join the beta on the landing
+ *   page's pricing card (there is no free trial).
  *   `/login?mode=sign-up` opens on Create your account (linked from the landing page).
  * The sign-in email can differ from the inboxes (Gmail or Outlook) connected later.
  */
@@ -268,8 +269,11 @@ export function AuthFlow() {
       {errorLink === "subscribe" && (
         <>
           {" "}
-          <a href={LANDING_URL} className={`${textLink} underline`}>
-            Start a free trial at usedemux.com
+          <a
+            href={`${LANDING_URL.replace(/\/$/, "")}/#pricing`}
+            className={`${textLink} underline`}
+          >
+            Join the beta at usedemux.com
           </a>
         </>
       )}
