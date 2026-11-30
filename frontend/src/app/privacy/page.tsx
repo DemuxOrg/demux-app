@@ -13,7 +13,7 @@ const SECTIONS: { title: string; body: string[] }[] = [
   {
     title: "What Demux reads",
     body: [
-      "Each workspace reads one inbox you connect, Gmail or Outlook. Demux asks Google or Microsoft for read-only access to it. It reads the emails that match that workspace, to extract the records you asked for. Demux never sends, deletes or changes an email.",
+      "You connect Gmail, Outlook or both, and each workspace reads one of them. Demux asks Google or Microsoft for read-only access to it. It reads the emails that match that workspace, to extract the records you asked for. Demux never sends, deletes or changes an email.",
       "Your Google and Microsoft tokens are stored encrypted on our servers, separately for each workspace, and are never shown to your browser or to Demux staff.",
     ],
   },
@@ -34,7 +34,7 @@ const SECTIONS: { title: string; body: string[] }[] = [
   {
     title: "Deleting your data",
     body: [
-      "You can disconnect any inbox from your profile at any time; the workspace that reads it then stops updating. Deleting a workspace deletes its inbox connection; deleting your account deletes your workspaces, records and runs. You can also remove Demux's access at myaccount.google.com/permissions (Google) or account.live.com/consent/Manage (Microsoft).",
+      "You can disconnect any inbox from your profile at any time; the workspaces that read it then stop updating. Deleting a workspace keeps your inbox connected; deleting your account deletes your workspaces, records and runs. You can also remove Demux's access at myaccount.google.com/permissions (Google) or account.live.com/consent/Manage (Microsoft).",
     ],
   },
 ];

@@ -19,7 +19,7 @@ from app.api.deps import get_stripe
 from app.billing.stripe_api import SignatureError, StripeError, verify_webhook
 from app.core.config import settings
 from app.main import app
-from app.models import AccessGrant, BillingCustomer, Workspace, WorkspaceStatus
+from app.models import AccessGrant, BillingCustomer, MailProvider, Workspace, WorkspaceStatus
 from app.services import access, runs
 from app.services.access import AccessStatus
 from tests.helpers import add_mailbox
@@ -385,11 +385,15 @@ async def test_refresh_reads_stripe_after_subscribing(client, no_access, stripe)
 
 async def test_syncs_pause_for_users_without_access(session, dev_user, no_access):
     ws = Workspace(
-        user_id=dev_user.id, name="Orders", prompt="track my orders", status=WorkspaceStatus.READY
+        user_id=dev_user.id,
+        name="Orders",
+        prompt="track my orders",
+        status=WorkspaceStatus.READY,
+        mail_provider=MailProvider.OUTLOOK,
     )
     session.add(ws)
     await session.flush()
-    await add_mailbox(session, dev_user.id, workspace_id=ws.id)
+    await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK)
     assert await runs.workspaces_due_for_sync(session, 10) == []
     session.add(AccessGrant(email=dev_user.email))
     await session.flush()

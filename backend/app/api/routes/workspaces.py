@@ -1,7 +1,8 @@
 """`/api/v1/workspaces` endpoints (build spec §8).
 
-A workspace reads its own mailbox (`mailbox` in the detail): creating one takes the
-Gmail or Outlook the user connected last on the create page, or `mailbox_id`.
+A workspace reads one of the user's connected inboxes (`mail_provider`, and `mailbox`
+in the detail): creating one takes `mail_provider`, required when both Gmail and
+Outlook are connected.
 
 Each handler parses input, calls a service with the current user's id, and returns a
 schema. `{workspace_id}` is the UUID or the `short_id` in the workspace's URL. Unknown
@@ -21,6 +22,7 @@ from app.agent.default_app import DEFAULT_APP
 from app.agent.palettes import PALETTES, valid_palette
 from app.agent.shell import app_runtime, shell_head
 from app.api.deps import CurrentUser, SessionDep, WorkspaceId, get_entitled_user
+from app.models.connection import MailProvider
 from app.models.run import Change, Run, RunKind
 from app.models.workspace import Workspace
 from app.schemas.workspace import (
@@ -159,7 +161,11 @@ async def list_workspaces(session: SessionDep, user: CurrentUser):
 async def create_workspace(body: WorkspaceCreate, session: SessionDep, user: CurrentUser):
     return _summary(
         await service.create_workspace(
-            session, user.id, body.prompt, body.name, connection_id=body.mailbox_id
+            session,
+            user.id,
+            body.prompt,
+            body.name,
+            provider=MailProvider(body.mail_provider) if body.mail_provider else None,
         )
     )
 
@@ -167,7 +173,7 @@ async def create_workspace(body: WorkspaceCreate, session: SessionDep, user: Cur
 @router.get("/{workspace_id}", response_model=WorkspaceDetail)
 async def get_workspace(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await service.get_workspace(session, user.id, workspace_id)
-    conn = await connections.for_workspace(session, user.id, w.id)
+    conn = await connections.for_workspace(session, w)
     active = await runs_service.active_run(session, w.id)
     has_snapshot = await session.scalar(
         select(exists(store.undoable_snapshots(w.id).subquery().select()))
@@ -188,7 +194,8 @@ async def get_workspace(workspace_id: WorkspaceId, session: SessionDep, user: Cu
         last_error=w.last_error,
         can_undo=bool(has_snapshot) and active is None,
         created_at=w.created_at,
-        mailbox=mailbox_read(conn, w.name) if conn else None,
+        mail_provider=w.mail_provider.value if w.mail_provider else None,
+        mailbox=mailbox_read(conn) if conn else None,
     )
 
 
@@ -274,7 +281,7 @@ async def post_message(
     workspace_id: WorkspaceId, body: MessageCreate, session: SessionDep, user: CurrentUser
 ):
     w = await service.get_workspace(session, user.id, workspace_id)
-    await service.require_mailbox(session, user.id, w.id, "first")
+    await service.require_mailbox(session, w, "first")
     run = await runs_service.enqueue(session, w.id, RunKind.EDIT, {"text": body.text.strip()})
     return RunCreated(run_id=run.id)
 
@@ -282,7 +289,7 @@ async def post_message(
 @router.post("/{workspace_id}/sync", response_model=RunCreated, status_code=202)
 async def sync_now(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await service.get_workspace(session, user.id, workspace_id)
-    await service.require_mailbox(session, user.id, w.id, "first")
+    await service.require_mailbox(session, w, "first")
     run = await runs_service.enqueue(session, w.id, RunKind.SYNC, conflict_if_active=False)
     return RunCreated(run_id=run.id)
 

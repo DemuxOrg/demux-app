@@ -2,7 +2,7 @@
 
 `get_current_user` resolves the better-auth session cookie (set by the Next.js login
 pages) to a verified user. With `ENV=test` and no cookie, it falls back to a fixed dev
-user (`dev@demux.local`, created with a Gmail connected for its next workspace) so the
+user (`dev@demux.local`, created with a Gmail connected) so the
 test suite can call the API without signing in. That stub exists only in tests.
 
 `get_entitled_user` guards the app itself (workspaces): a signed-in user without a

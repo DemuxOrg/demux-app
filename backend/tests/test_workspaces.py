@@ -10,7 +10,6 @@ from app.core.errors import ConflictError
 from app.models import Run, RunStatus, Snapshot, User, Workspace
 from app.services import connections
 from app.services.workspaces import MAX_WORKSPACES_PER_USER, create_workspace
-from tests.helpers import add_mailbox
 
 URL = "/api/v1/workspaces"
 BODY = {"prompt": "Track invoices from my email"}
@@ -41,9 +40,7 @@ async def test_create_list_get_rename_delete(client):
 
 async def test_workspace_limit_returns_409(client, session, dev_user):
     assert (await client.post(URL, json=BODY)).status_code == 201
-    await add_mailbox(session, dev_user.id)  # each workspace reads its own mailbox
-    assert (await client.post(URL, json=BODY)).status_code == 201
-    await add_mailbox(session, dev_user.id)
+    assert (await client.post(URL, json=BODY)).status_code == 201  # the same inbox
     third = await client.post(URL, json=BODY)
     assert third.status_code == 409
     assert third.json()["error"]["code"] == "conflict"

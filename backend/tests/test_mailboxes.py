@@ -1,16 +1,16 @@
-"""Mail connections: one Gmail or Outlook mailbox per workspace.
+"""Mail connections: the Gmail and/or Outlook inboxes on a user's account.
 
-Connect (Google and Microsoft OAuth, backend-owned), the waiting connection a new
-workspace takes, isolation between a user's two workspaces, reconnecting the same
-account only, disconnecting, and token refresh for both providers.
+Connect (Google and Microsoft OAuth, backend-owned), at most one inbox per provider,
+choosing which one a workspace reads (asked only when both are connected), workspaces
+sharing an inbox, deleting a workspace keeps it, disconnecting pauses the workspaces
+reading it, reconnecting the same account while one does, and token refresh for both
+providers.
 """
 
-import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from sqlalchemy import select
 
 from app.api.routes.auth import NEXT_COOKIE, WORKSPACE_COOKIE
 from app.auth import google, microsoft
@@ -22,16 +22,11 @@ from app.core.config import Env, settings
 from app.mail.base import MailboxError, ReconnectRequired
 from app.models import MailConnection, MailProvider, Workspace
 from app.services import connections
-from app.services.workspaces import create_workspace
 from tests.helpers import add_mailbox
 from tests.test_auth import COOKIE, _signed_in_user
 
 URL = "/api/v1/workspaces"
 LATER = datetime.now(UTC) + timedelta(hours=1)
-
-
-def uuid_of(ws: dict) -> uuid.UUID:
-    return uuid.UUID(ws["id"])
 
 
 @pytest.fixture
@@ -59,6 +54,12 @@ async def _callback(client, provider: str, *, workspace=None, next_="new"):
         f"/api/v1/auth/{provider}/callback?code=c&state={state}", follow_redirects=False
     )
     return resp.headers["location"]
+
+
+async def _gmail(session, user_id) -> MailConnection:
+    conn = await connections.for_provider(session, user_id, MailProvider.GMAIL)
+    assert conn is not None
+    return conn
 
 
 # ------------------------------------------------------------------ connect
@@ -132,11 +133,10 @@ async def test_callback_returns_to_the_page_it_started_from(client):
     assert resp.headers["location"].endswith("/profile?error=denied&provider=gmail")
 
 
-async def test_outlook_connects_for_the_next_workspace(
-    client, session, monkeypatch, outlook_configured
-):
-    """The mailbox address can differ from the login email, which is kept."""
-    user, cookie = await _signed_in_user(session, "login@x.example")
+async def test_outlook_connects_to_the_account(client, session, monkeypatch, outlook_configured):
+    """The inbox address can differ from the login email, which is kept. With one inbox,
+    a new workspace reads it without being told."""
+    _, cookie = await _signed_in_user(session, "login@x.example")
     client.cookies.set(COOKIE, cookie)
     monkeypatch.setattr(
         microsoft, "exchange_code", _fake_exchange("ms-1", "me@outlook.com", OUTLOOK_SCOPE)
@@ -146,18 +146,20 @@ async def test_outlook_connects_for_the_next_workspace(
     me = (await client.get("/api/v1/me")).json()
     assert me["email"] == "login@x.example"
     [box] = me["mailboxes"]
-    assert (box["provider"], box["email"], box["workspace_id"]) == (
+    assert (box["provider"], box["email"], box["workspace_names"]) == (
         "outlook",
         "me@outlook.com",
-        None,
+        [],
     )
-    assert box["connected"] is True and box["needs_reconnect"] is False
+    assert box["needs_reconnect"] is False
 
     ws = (await client.post(URL, json={"prompt": "Track my invoices"})).json()
     detail = (await client.get(f"{URL}/{ws['id']}")).json()
-    assert detail["mailbox"]["provider"] == "outlook" and detail["mailbox"]["id"] == box["id"]
+    assert detail["mail_provider"] == "outlook" and detail["mailbox"]["id"] == box["id"]
     conn = await session.get(MailConnection, box["id"])
-    assert conn.workspace_id == uuid_of(ws) and decrypt(conn.refresh_token_enc) == "ref"
+    assert decrypt(conn.refresh_token_enc) == "ref"
+    [box] = (await client.get("/api/v1/me")).json()["mailboxes"]
+    assert box["workspace_names"] == [ws["name"]]
 
 
 async def test_callback_without_mail_scope_is_refused(client, session, monkeypatch):
@@ -168,115 +170,154 @@ async def test_callback_without_mail_scope_is_refused(client, session, monkeypat
     assert (await client.get("/api/v1/me")).json()["mailboxes"] == []
 
 
-async def test_connecting_again_replaces_the_waiting_mailbox(
-    client, session, monkeypatch, outlook_configured
-):
-    user, cookie = await _signed_in_user(session, "login@x.example")
+async def test_gmail_and_outlook_both_connect(client, session, monkeypatch, outlook_configured):
+    _, cookie = await _signed_in_user(session, "login@x.example")
     client.cookies.set(COOKIE, cookie)
-    monkeypatch.setattr(
-        google, "exchange_code", _fake_exchange("g-1", "a@gmail.com", google.GMAIL_SCOPE)
-    )
-    await _callback(client, "google")
     monkeypatch.setattr(
         microsoft, "exchange_code", _fake_exchange("ms-1", "b@outlook.com", OUTLOOK_SCOPE)
     )
     await _callback(client, "microsoft")
+    monkeypatch.setattr(
+        google, "exchange_code", _fake_exchange("g-1", "a@gmail.com", google.GMAIL_SCOPE)
+    )
+    await _callback(client, "google", next_="profile")
     me = (await client.get("/api/v1/me")).json()
-    assert [(b["provider"], b["email"]) for b in me["mailboxes"]] == [("outlook", "b@outlook.com")]
+    assert [(b["provider"], b["email"]) for b in me["mailboxes"]] == [
+        ("gmail", "a@gmail.com"),
+        ("outlook", "b@outlook.com"),
+    ]
 
 
 async def test_same_account_again_without_refresh_token_keeps_the_stored_one(session, dev_user):
-    old = await connections.next_connection(session, dev_user.id)
-    await connections.save_next(
+    old = await _gmail(session, dev_user.id)
+    conn = await connections.save(
         session,
         dev_user.id,
         old.provider,
         Identity(old.account_id, old.email, ""),
         TokenSet("new-access", None, LATER),
     )
-    conn = await connections.next_connection(session, dev_user.id)
     assert conn.id == old.id and decrypt(conn.refresh_token_enc) == "test-refresh-token"
+    assert decrypt(conn.access_token_enc) == "new-access"
+
+
+async def test_a_new_inbox_needs_a_refresh_token(session, dev_user):
     with pytest.raises(connections.NoRefreshTokenError):
-        await connections.save_next(
+        await connections.save(
             session,
             dev_user.id,
             MailProvider.OUTLOOK,
-            Identity("someone-else", "x@outlook.com", ""),
+            Identity("ms-1", "x@outlook.com", ""),
             TokenSet("a", None, LATER),
         )
+    assert await connections.for_provider(session, dev_user.id, MailProvider.OUTLOOK) is None
 
 
-# ------------------------------------------------------------------ isolation
+# ------------------------------------------------------------------ choosing
 
 
-async def test_two_workspaces_read_two_isolated_mailboxes(client, session, dev_user):
-    """Gmail in one workspace, Outlook in the other: each its own connection."""
-    first = (await client.post(URL, json={"prompt": "Track my invoices"})).json()
+async def test_with_both_connected_a_workspace_must_choose(client, session, dev_user):
     await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK, email="me@outlook.com")
+    resp = await client.post(URL, json={"prompt": "Track my flights"})
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "choose_inbox"
+
+    ws = (
+        await client.post(URL, json={"prompt": "Track my flights", "mail_provider": "outlook"})
+    ).json()
+    detail = (await client.get(f"{URL}/{ws['id']}")).json()
+    assert detail["mail_provider"] == "outlook"
+    assert detail["mailbox"]["email"] == "me@outlook.com"
+
+
+async def test_an_inbox_not_connected_cannot_be_chosen(client):
+    resp = await client.post(URL, json={"prompt": "Track my flights", "mail_provider": "outlook"})
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "mail_not_connected"
+    assert "Outlook" in resp.json()["error"]["message"]
+    resp = await client.post(URL, json={"prompt": "Track my flights", "mail_provider": "yahoo"})
+    assert resp.status_code == 422
+
+
+async def test_an_inbox_that_needs_reconnecting_cannot_be_chosen(client, session, dev_user):
+    (await _gmail(session, dev_user.id)).needs_reconnect = True
+    await session.flush()
+    resp = await client.post(URL, json={"prompt": "Track my flights"})
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "reconnect_required"
+
+
+async def test_two_workspaces_share_one_inbox(client, session, dev_user):
+    """No second connect: both workspaces read the account's Gmail."""
+    first = (await client.post(URL, json={"prompt": "Track my invoices"})).json()
     second = (await client.post(URL, json={"prompt": "Track my flights"})).json()
     a = (await client.get(f"{URL}/{first['id']}")).json()["mailbox"]
     b = (await client.get(f"{URL}/{second['id']}")).json()["mailbox"]
-    assert (a["provider"], b["provider"]) == ("gmail", "outlook")
-    assert a["id"] != b["id"] and b["email"] == "me@outlook.com"
-
-    # Disconnecting one leaves the other readable.
-    me = (await client.delete(f"/api/v1/me/mailboxes/{b['id']}")).json()
-    states = {m["workspace_id"]: m["connected"] for m in me["mailboxes"]}
-    assert states == {first["id"]: True, second["id"]: False}
-    resp = await client.post(f"{URL}/{second['id']}/sync")
-    assert resp.status_code == 409 and resp.json()["error"]["code"] == "mail_not_connected"
-    assert "Outlook" in resp.json()["error"]["message"]
-    assert (await client.post(f"{URL}/{first['id']}/sync")).status_code == 202
+    assert a["id"] == b["id"]
+    [box] = (await client.get("/api/v1/me")).json()["mailboxes"]
+    assert box["workspace_names"] == [first["name"], second["name"]]
 
 
-async def test_the_same_account_in_both_workspaces_has_its_own_tokens(session, dev_user):
-    ws1 = await create_workspace(session, dev_user.id, "invoices")
-    await add_mailbox(session, dev_user.id, email="dev@demux.local", account_id="gmail:dev")
-    ws2 = await create_workspace(session, dev_user.id, "flights")
-    c1 = await connections.for_workspace(session, dev_user.id, ws1.id)
-    c2 = await connections.for_workspace(session, dev_user.id, ws2.id)
-    c1.needs_reconnect = True
-    await session.flush()
-    assert connections.usable(c2) and not connections.usable(c1)
-
-
-async def test_a_mailbox_belongs_to_one_workspace(session, dev_user):
-    conn = await connections.next_connection(session, dev_user.id)
-    await create_workspace(session, dev_user.id, "invoices", connection_id=conn.id)
-    with pytest.raises(Exception, match="another workspace"):
-        await create_workspace(session, dev_user.id, "flights", connection_id=conn.id)
+async def test_deleting_a_workspace_keeps_the_inbox(client, session, dev_user):
+    conn_id = (await _gmail(session, dev_user.id)).id
+    ws = (await client.post(URL, json={"prompt": "Track my invoices"})).json()
+    assert (await client.delete(f"{URL}/{ws['id']}")).status_code == 204
+    session.expire_all()
+    assert await session.get(MailConnection, conn_id) is not None
+    resp = await client.post(URL, json={"prompt": "Track my invoices again"})
+    assert resp.status_code == 201  # no need to connect again
 
 
 async def test_another_users_mailbox_is_404(client, other_client, session, dev_user):
-    conn = await connections.next_connection(session, dev_user.id)
+    conn = await _gmail(session, dev_user.id)
     assert (await other_client.delete(f"/api/v1/me/mailboxes/{conn.id}")).status_code == 404
-    resp = await other_client.post(URL, json={"prompt": "Steal it", "mailbox_id": str(conn.id)})
-    assert resp.status_code == 404
     assert await session.get(MailConnection, conn.id) is not None
 
 
-async def test_deleting_a_workspace_deletes_its_mailbox(client, session, dev_user):
+# ------------------------------------------------------------------ disconnect
+
+
+async def test_disconnecting_pauses_only_the_workspaces_reading_it(client, session, dev_user):
+    await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK, email="me@outlook.com")
+    gmail_ws = (
+        await client.post(URL, json={"prompt": "Track my invoices", "mail_provider": "gmail"})
+    ).json()
+    outlook_ws = (
+        await client.post(URL, json={"prompt": "Track my flights", "mail_provider": "outlook"})
+    ).json()
+    box = (await client.get(f"{URL}/{outlook_ws['id']}")).json()["mailbox"]
+
+    me = (await client.delete(f"/api/v1/me/mailboxes/{box['id']}")).json()
+    assert [m["provider"] for m in me["mailboxes"]] == ["gmail"]
+    detail = (await client.get(f"{URL}/{outlook_ws['id']}")).json()
+    assert detail["mail_provider"] == "outlook" and detail["mailbox"] is None
+    resp = await client.post(f"{URL}/{outlook_ws['id']}/sync")
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "mail_not_connected"
+    assert "Outlook" in resp.json()["error"]["message"]
+    assert (await client.post(f"{URL}/{gmail_ws['id']}/sync")).status_code == 202
+
+
+async def test_after_disconnecting_any_account_can_be_connected(
+    client, session, dev_user, monkeypatch
+):
     ws = (await client.post(URL, json={"prompt": "Track my invoices"})).json()
-    box = (await client.get(f"{URL}/{ws['id']}")).json()["mailbox"]
-    assert (await client.delete(f"{URL}/{ws['id']}")).status_code == 204
-    session.expire_all()
-    assert await session.get(MailConnection, box["id"]) is None
-
-
-async def test_disconnecting_the_waiting_mailbox_removes_it(client, session, dev_user):
-    conn = await connections.next_connection(session, dev_user.id)
-    me = (await client.delete(f"/api/v1/me/mailboxes/{conn.id}")).json()
-    assert me["mailboxes"] == []
-    resp = await client.post(URL, json={"prompt": "Track my invoices"})
-    assert resp.json()["error"]["code"] == "mail_not_connected"
+    conn = await _gmail(session, dev_user.id)
+    await client.delete(f"/api/v1/me/mailboxes/{conn.id}")
+    monkeypatch.setattr(
+        google, "exchange_code", _fake_exchange("g-2", "new@gmail.com", google.GMAIL_SCOPE)
+    )
+    location = await _callback(client, "google", workspace=ws["id"], next_="workspace")
+    assert location.endswith(f"/workspaces/{ws['id']}?mail=connected&provider=gmail")
+    detail = (await client.get(f"{URL}/{ws['id']}")).json()
+    assert detail["mailbox"]["email"] == "new@gmail.com"
 
 
 # ------------------------------------------------------------------ reconnect
 
 
-async def test_reconnect_must_be_the_same_account(client, session, dev_user, monkeypatch):
+async def test_reconnect_must_be_the_same_account_while_a_workspace_reads_it(
+    client, session, dev_user, monkeypatch
+):
     ws = (await client.post(URL, json={"prompt": "Track my invoices"})).json()
-    conn = await connections.for_workspace(session, dev_user.id, uuid_of(ws))
+    conn = await _gmail(session, dev_user.id)
     conn.needs_reconnect = True
     await session.flush()
 
@@ -292,7 +333,7 @@ async def test_reconnect_must_be_the_same_account(client, session, dev_user, mon
     location = await _callback(client, "google", workspace=ws["id"], next_="workspace")
     assert location.endswith(f"/workspaces/{ws['id']}?error=wrong_account&provider=gmail")
     await session.refresh(conn)
-    assert conn.needs_reconnect is True
+    assert conn.needs_reconnect is True and conn.email != "other@gmail.com"
 
     monkeypatch.setattr(
         google,
@@ -305,36 +346,49 @@ async def test_reconnect_must_be_the_same_account(client, session, dev_user, mon
     assert conn.needs_reconnect is False and decrypt(conn.refresh_token_enc) == "fresh"
 
 
-async def test_reconnecting_another_users_workspace_is_refused(client, session, monkeypatch):
+async def test_an_inbox_no_workspace_reads_can_switch_account(session, dev_user):
+    old = await _gmail(session, dev_user.id)
+    conn = await connections.save(
+        session,
+        dev_user.id,
+        MailProvider.GMAIL,
+        Identity("g-2", "new@gmail.com", ""),
+        TokenSet("a", "r2", LATER),
+    )
+    assert conn.id == old.id and (conn.account_id, conn.email) == ("g-2", "new@gmail.com")
+    assert decrypt(conn.refresh_token_enc) == "r2"
+
+
+async def test_returning_to_another_users_workspace_is_refused(
+    client, session, dev_user, monkeypatch
+):
     ws = (await client.post(URL, json={"prompt": "Track my invoices"})).json()  # dev user's
+    mine = await _gmail(session, dev_user.id)
     _, cookie = await _signed_in_user(session, "intruder@x.example")
     client.cookies.set(COOKIE, cookie)  # from here on, another signed-in user
     resp = await client.get(
         f"/api/v1/auth/google/login?workspace={ws['id']}", follow_redirects=False
     )
     assert resp.status_code == 404
-    # A forged cookie on the callback gets nowhere either.
+    # A forged cookie on the callback only connects the intruder's own inbox.
     monkeypatch.setattr(
         google, "exchange_code", _fake_exchange("x", "x@gmail.com", google.GMAIL_SCOPE)
     )
-    location = await _callback(client, "google", workspace=ws["id"], next_="workspace")
-    assert "error=not_found" in location
+    await _callback(client, "google", workspace=ws["id"], next_="workspace")
+    await session.refresh(mine)
+    assert mine.email != "x@gmail.com"
+    [box] = (await client.get("/api/v1/me")).json()["mailboxes"]
+    assert box["email"] == "x@gmail.com" and box["workspace_names"] == []
 
 
-async def test_a_workspace_without_mailbox_can_connect_any(session, dev_user, monkeypatch):
+async def test_a_workspace_without_inbox_reads_the_sample_in_dev(
+    client, session, dev_user, monkeypatch
+):
     monkeypatch.setattr(connections, "sample_mailbox", lambda: True)
-    ws = Workspace(user_id=dev_user.id, name="w", prompt="p")
-    session.add(ws)
-    await session.flush()
-    conn = await connections.reconnect(
-        session,
-        dev_user.id,
-        ws.id,
-        MailProvider.OUTLOOK,
-        Identity("ms-9", "late@outlook.com", ""),
-        TokenSet("a", "r", LATER),
-    )
-    assert conn.workspace_id == ws.id and conn.provider is MailProvider.OUTLOOK
+    await client.delete(f"/api/v1/me/mailboxes/{(await _gmail(session, dev_user.id)).id}")
+    ws = (await client.post(URL, json={"prompt": "Track my invoices"})).json()
+    detail = (await client.get(f"{URL}/{ws['id']}")).json()
+    assert detail["mail_provider"] is None and detail["mailbox"] is None
 
 
 # ------------------------------------------------------------------ tokens
@@ -436,22 +490,42 @@ def test_microsoft_mail_scope(scope, ok):
 
 
 async def test_existing_workspaces_keep_reading_after_reconnect_needed(session, dev_user):
-    """The scheduler skips only the workspace whose mailbox needs reconnecting."""
+    """The scheduler skips only the workspaces whose inbox needs reconnecting."""
     from app.models.workspace import WorkspaceStatus
     from app.services import runs
 
+    outlook = await add_mailbox(session, dev_user.id, MailProvider.OUTLOOK)
     ready = []
     for i, provider in enumerate((MailProvider.GMAIL, MailProvider.OUTLOOK)):
-        ws = Workspace(user_id=dev_user.id, name=f"w{i}", prompt="p")
+        ws = Workspace(user_id=dev_user.id, name=f"w{i}", prompt="p", mail_provider=provider)
         ws.status = WorkspaceStatus.READY
         session.add(ws)
-        await session.flush()
-        ready.append((ws, await add_mailbox(session, dev_user.id, provider, workspace_id=ws.id)))
-    ready[1][1].needs_reconnect = True
+        ready.append(ws)
+    outlook.needs_reconnect = True
     await session.flush()
     due = await runs.workspaces_due_for_sync(session, 10)
-    assert ready[0][0].id in due and ready[1][0].id not in due
-    rows = await session.scalars(
-        select(MailConnection).where(MailConnection.user_id == dev_user.id)
-    )
-    assert len(list(rows)) == 3  # two workspaces' + the waiting one
+    assert ready[0].id in due and ready[1].id not in due
+
+
+async def test_runs_sharing_an_inbox_refresh_its_token_once(
+    session, session_factory, dev_user, monkeypatch
+):
+    """Two workspaces' runs hold the same expired token: after a 401 each forces a
+    refresh, but the second finds the token the first stored and uses it."""
+    conn = await _expired(session, dev_user.id, MailProvider.OUTLOOK)
+    conn.access_token_enc = encrypt("old")
+    conn.token_expires_at = LATER
+    await session.flush()
+    calls = []
+
+    async def refresh(token):
+        calls.append(token)
+        return TokenSet(f"acc-{len(calls) + 1}", f"ref-{len(calls) + 1}", LATER)
+
+    monkeypatch.setattr(microsoft, "refresh_access_token", refresh)
+    a = ConnectionTokenProvider(session_factory, conn.id)
+    b = ConnectionTokenProvider(session_factory, conn.id)
+    assert await a.get() == await b.get() == "old"
+    assert await a.get(force_refresh=True) == "acc-2"
+    assert await b.get(force_refresh=True) == "acc-2"
+    assert calls == ["ref-1"]

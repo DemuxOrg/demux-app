@@ -9,8 +9,8 @@ Responsible for:
 - `other_client`: same, but authenticated as a different user (for isolation tests).
 - Both test users have free access (an `access_grants` row each), like a paying
   customer; tests of the access gate itself remove it (`no_access`).
-- Both start with a Gmail connected for their next workspace. Each workspace takes its
-  own: a test creating a second one connects another first (`add_mailbox`).
+- Both start with a Gmail connected to their account, which their workspaces read; a
+  test that needs Outlook too connects it (`add_mailbox`).
 """
 
 import os
@@ -38,7 +38,7 @@ from collections.abc import AsyncIterator  # noqa: E402
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E402
 
 from app.api.deps import get_current_user  # noqa: E402
@@ -63,7 +63,10 @@ def _no_setup_wait(monkeypatch):
 async def engine():
     engine = create_async_engine(os.environ["TEST_DATABASE_URL"])
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+        # The whole schema, not `drop_all`: tables or constraints that the models no
+        # longer have (after a migration) would otherwise block dropping the others.
+        await conn.execute(text("DROP SCHEMA public CASCADE"))
+        await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(Base.metadata.create_all)
     yield engine
     await engine.dispose()
@@ -107,7 +110,7 @@ def _override_session(session):
 
 
 async def _make_user(session: AsyncSession, email: str) -> User:
-    """A verified test user with a Gmail connected for their next workspace."""
+    """A verified test user with a Gmail connected to their account."""
     user = await session.scalar(select(User).where(User.email == email))
     if user is None:
         user = User(email=email, email_verified=True)

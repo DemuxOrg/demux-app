@@ -2,6 +2,8 @@
 
 /**
  * The signature prompt card (theme.md §7.2) with example chips (§7.3) and Build.
+ * `blocked`: the prompt can be typed but not built yet (no inbox picked, §8.2); trying
+ * to build calls `onBlocked`.
  *
  * `cacheComponents` keeps this page alive, hidden, after Build opens the new workspace,
  * so its state would still hold the old prompt and the busy Build button when the user
@@ -18,9 +20,13 @@ const EXAMPLES = ["Unpaid invoices and who I owe", "Job applications by stage"];
 
 export function PromptCard({
   disabled,
+  blocked = false,
+  onBlocked,
   onBuild,
 }: {
   disabled: boolean;
+  blocked?: boolean;
+  onBlocked?: () => void;
   onBuild: (prompt: string) => Promise<boolean>;
 }) {
   const id = useId();
@@ -48,6 +54,10 @@ export function PromptCard({
   async function submit(e?: React.FormEvent) {
     e?.preventDefault();
     if (!prompt.trim() || disabled || busy) return;
+    if (blocked) {
+      onBlocked?.();
+      return;
+    }
     setBusy(true);
     clearDraftPrompt();
     const ok = await onBuild(prompt.trim());
@@ -101,7 +111,7 @@ export function PromptCard({
         <Button
           type="submit"
           loading={busy}
-          disabled={disabled || !prompt.trim()}
+          disabled={disabled || blocked || !prompt.trim()}
           className="ml-auto"
         >
           Build{" "}

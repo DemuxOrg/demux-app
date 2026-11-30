@@ -109,8 +109,12 @@ export const api = {
   appShell: (runtime: AppRuntime = "v1") =>
     request<AppShell>(`/app-shell?runtime=${runtime}`, { cache: "no-cache" }),
   listWorkspaces: () => request<WorkspaceSummary[]>("/workspaces"),
-  createWorkspace: (prompt: string) =>
-    post<WorkspaceSummary>("/workspaces", { prompt }),
+  /** `mailProvider`: which connected inbox it reads; required when both are connected. */
+  createWorkspace: (prompt: string, mailProvider?: MailProvider) =>
+    post<WorkspaceSummary>("/workspaces", {
+      prompt,
+      mail_provider: mailProvider ?? null,
+    }),
   getWorkspace: (id: string) => request<WorkspaceDetail>(`/workspaces/${id}`),
   renameWorkspace: (id: string, name: string) =>
     request<WorkspaceSummary>(`/workspaces/${id}`, {

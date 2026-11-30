@@ -88,7 +88,8 @@ export interface paths {
         post?: never;
         /**
          * Disconnect Mailbox
-         * @description Disconnect one mailbox. Its workspace stays; syncing pauses until reconnected.
+         * @description Disconnect one inbox. The workspaces reading it stay; they pause until it is
+         *     connected again.
          */
         delete: operations["disconnect_mailbox_api_v1_me_mailboxes__mailbox_id__delete"];
         options?: never;
@@ -1387,7 +1388,7 @@ export interface components {
         };
         /**
          * MailboxRead
-         * @description A mail connection: the Gmail or Outlook one workspace reads.
+         * @description A connected inbox, the user's Gmail or Outlook (at most one of each).
          */
         MailboxRead: {
             /**
@@ -1402,12 +1403,8 @@ export interface components {
             provider: "gmail" | "outlook";
             /** Email */
             email: string;
-            /** Workspace Id */
-            workspace_id: string | null;
-            /** Workspace Name */
-            workspace_name: string | null;
-            /** Connected */
-            connected: boolean;
+            /** Workspace Names */
+            workspace_names: string[];
             /** Needs Reconnect */
             needs_reconnect: boolean;
             /**
@@ -1622,8 +1619,8 @@ export interface components {
             prompt: string;
             /** Name */
             name?: string | null;
-            /** Mailbox Id */
-            mailbox_id?: string | null;
+            /** Mail Provider */
+            mail_provider?: ("gmail" | "outlook") | null;
         };
         /** WorkspaceDetail */
         WorkspaceDetail: {
@@ -1666,6 +1663,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Mail Provider */
+            mail_provider?: ("gmail" | "outlook") | null;
             mailbox?: components["schemas"]["MailboxRead"] | null;
         };
         /** WorkspaceRename */

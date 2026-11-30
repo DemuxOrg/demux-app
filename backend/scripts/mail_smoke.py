@@ -1,6 +1,7 @@
 """Check a connected inbox (Gmail or Outlook) end to end. Prints counts only, never content.
 
-Connect the inbox in the app first (Create workspace → Continue with Google / Microsoft),
+Connect the inbox in the app first (Profile → Inboxes, or Create workspace → Continue with
+Google / Microsoft),
 then, with the address it reads:
 
 cd backend && PYTHONPATH=. uv run python scripts/mail_smoke.py usedemux@outlook.com "invoice"
@@ -31,7 +32,7 @@ async def main(email: str, query: str) -> None:
         )
     if conn is None:
         raise SystemExit(f"no connected inbox {email!r}: connect it at http://localhost:3000")
-    print(f"{conn.provider.label} inbox, workspace: {conn.workspace_id or 'next workspace'}")
+    print(f"{conn.provider.label} inbox")
     box = connections.open_mailbox(connections.ConnectionRef(conn.id, conn.provider))
     since = datetime.now(UTC) - timedelta(days=90)
     try:

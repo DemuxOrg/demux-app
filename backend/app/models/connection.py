@@ -1,20 +1,18 @@
-"""`mail_connections` table: the mailbox a workspace reads.
+"""`mail_connections` table: the inboxes a user connected, Gmail and/or Outlook.
 
-Each workspace reads exactly one mailbox, Gmail or Outlook, through its own connection
-row (its own encrypted tokens, Fernet, see app/auth/crypto.py). Two workspaces of the
-same Demux account are fully isolated: they may read two different Gmails, a Gmail and
-an Outlook, or even the same account twice, each with its own tokens.
+Connections belong to the Demux account, not to a workspace: a user connects Gmail,
+Outlook or both once (encrypted tokens, Fernet, see app/auth/crypto.py), and each
+workspace reads one of them (`workspaces.mail_provider`). Deleting a workspace keeps
+the connection; two workspaces may read the same inbox.
 
-- `workspace_id` NULL: the connection waits for the user's next workspace (connected on
-  the create page, before the workspace exists). At most one per user (partial unique
-  index); creating a workspace attaches it.
-- Deleting the workspace (or the user) deletes its connection.
+- At most one connection per provider per user (`uq_mail_connections_user_provider`).
 - `account_id` is the provider's stable account id (Google `sub`, Microsoft user `id`):
-  a reconnect must sign in to the same account, so a workspace never silently starts
-  reading another mailbox.
+  reconnecting an inbox that workspaces read must sign in to the same account, so they
+  never silently start reading another mailbox. To switch account, the user
+  disconnects (the row is deleted) and connects again.
 - `email` is the mailbox address; it may differ from the Demux login email.
-- No tokens (`refresh_token_enc` NULL): disconnected by the user; syncing pauses.
 - `needs_reconnect`: the provider rejected the tokens (revoked, expired).
+- Deleting the user deletes their connections.
 
 The tokens never leave the backend.
 """
@@ -23,7 +21,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Text, false, text
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Text, UniqueConstraint, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -39,30 +37,22 @@ class MailProvider(enum.StrEnum):
         return "Gmail" if self is MailProvider.GMAIL else "Outlook"
 
 
+# One Postgres type, shared by `mail_connections.provider` and `workspaces.mail_provider`.
+MAIL_PROVIDER_ENUM = Enum(
+    MailProvider, name="mail_provider", values_callable=lambda e: [m.value for m in e]
+)
+
+
 class MailConnection(IdMixin, TimestampMixin, Base):
     __tablename__ = "mail_connections"
     __table_args__ = (
-        Index(
-            "uq_mail_connections_next_per_user",
-            "user_id",
-            unique=True,
-            postgresql_where=text("workspace_id IS NULL"),
-        ),
+        UniqueConstraint("user_id", "provider", name="uq_mail_connections_user_provider"),
     )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
-    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("workspaces.id", ondelete="CASCADE"),
-        unique=True,
-        nullable=True,
-    )
-    provider: Mapped[MailProvider] = mapped_column(
-        Enum(MailProvider, name="mail_provider", values_callable=lambda e: [m.value for m in e]),
-        nullable=False,
-    )
+    provider: Mapped[MailProvider] = mapped_column(MAIL_PROVIDER_ENUM, nullable=False)
     email: Mapped[str] = mapped_column(Text, nullable=False)
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
     access_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -4,7 +4,8 @@
   workspace at a time, up to WORKER_CONCURRENCY runs in parallel.
 - Every SYNC_INTERVAL_MIN, enqueues a sync for each `ready` workspace with no active run
   (skipping workspaces whose mailbox is disconnected or must be reconnected).
-- Each run reads its workspace's own mailbox, Gmail or Outlook (app/services/connections.py).
+- Each run reads the inbox its workspace reads, the user's Gmail or Outlook
+  (app/services/connections.py).
 - About once an hour, counts each user's received messages per finished day (message ids
   only, never content) into `mailbox_daily_stats` for the admin pages.
 - Runs queued demo-inbox seeds from /admin (`app/services/demo.py`).
@@ -60,13 +61,13 @@ async def execute_run(
         ws = await s.get(Workspace, run.workspace_id)
         assert ws is not None
         kind, payload, user_id, ws_id = run.kind, dict(run.input), ws.user_id, ws.id
-        conn = await connections.for_workspace(s, user_id, ws_id)
+        provider = ws.mail_provider
+        conn = await connections.for_workspace(s, ws)
         # Plain values: the session commits below, which expires the row.
         ref = ConnectionRef(conn.id, conn.provider) if conn else None
-        label = conn.provider.label if conn else "Mail"
-        has_tokens = bool(conn and conn.refresh_token_enc)
+        label = provider.label if provider else "Mail"
         unreadable = not connections.usable(conn) and not (
-            conn is None and connections.sample_mailbox()
+            provider is None and connections.sample_mailbox()
         )
         if kind == RunKind.BUILD:
             ws.status = WorkspaceStatus.BUILDING
@@ -117,10 +118,10 @@ async def execute_run(
         except flows.CannotBuild as e:
             status, error, ws_status = RunStatus.FAILED, str(e), WorkspaceStatus.FAILED
         except ReconnectRequired:
-            if ref is None:
-                error = "mail_not_connected: This workspace has no mailbox. Connect one."
-            elif not has_tokens:
-                error = f"mail_not_connected: {label} is disconnected. Reconnect {label}."
+            if provider is None:
+                error = "mail_not_connected: This workspace has no inbox. Connect one."
+            elif ref is None:
+                error = f"mail_not_connected: {label} is disconnected. Connect {label}."
             else:
                 error = f"reconnect_required: {label} access expired. Reconnect {label}."
                 async with session_factory() as s:
