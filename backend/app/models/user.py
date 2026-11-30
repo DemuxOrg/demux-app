@@ -5,13 +5,15 @@ One row per person using Demux:
 - **Login** (written by better-auth in the frontend): `email`, `name`, `first_name`,
   `last_name` (asked at sign-up, editable on the profile page), `email_verified`,
   `image`. The password hash is in `auth_accounts`, sessions in `auth_sessions`.
+  One account per email: better-auth stores it lowercased, and `uq_users_email_lower`
+  refuses a second row whatever its case.
 - **Admin** (`is_admin`): may open /admin. ADMIN_EMAILS in the environment also grants it.
 
-The mailboxes Demux reads are not here: each workspace has its own Gmail or Outlook
-connection (`mail_connections`, app/models/connection.py).
+The inboxes Demux reads are not here: the user's Gmail and/or Outlook connections are
+in `mail_connections` (app/models/connection.py).
 """
 
-from sqlalchemy import Boolean, Text, false
+from sqlalchemy import Boolean, Index, Text, false, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, IdMixin, TimestampMixin
@@ -19,6 +21,7 @@ from app.db.base import Base, IdMixin, TimestampMixin
 
 class User(IdMixin, TimestampMixin, Base):
     __tablename__ = "users"
+    __table_args__ = (Index("uq_users_email_lower", text("lower(email)"), unique=True),)
 
     # Login (better-auth)
     email: Mapped[str] = mapped_column(Text, unique=True, nullable=False)

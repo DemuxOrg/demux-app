@@ -46,8 +46,8 @@ from app.core.errors import AppError, NotFoundError, UnauthorizedError
 from app.models.connection import MailProvider
 from app.models.user import User
 from app.models.workspace import Workspace
-from app.schemas.workspace import AccessInfo, Me, MeUpdate, mailbox_read
-from app.services import access, billing, connections, users
+from app.schemas.workspace import AccessInfo, Me, MeUpdate, NewWorkspaces, mailbox_read
+from app.services import access, billing, connections, users, workspaces
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +203,7 @@ async def _me(session: AsyncSession, user: User) -> Me:
     a = await access.for_user(session, user)
     conns = await connections.list_for_user(session, user.id)
     names = await connections.workspace_names(session, user.id)
+    allowance = await workspaces.monthly_allowance(session, user.id)
     return Me(
         email=user.email,
         name=user.name,
@@ -212,6 +213,12 @@ async def _me(session: AsyncSession, user: User) -> Me:
         mail_providers=[p.value for p in connections.configured_providers()],
         sample_mailbox=connections.sample_mailbox(),
         is_admin=is_admin(user),
+        new_workspaces=NewWorkspaces(
+            limit=allowance.limit,
+            used=allowance.used,
+            remaining=allowance.remaining,
+            resets_at=allowance.resets_at,
+        ),
         access=AccessInfo(
             status=a.status.value,
             ends_at=a.ends_at,

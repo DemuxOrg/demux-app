@@ -10,8 +10,10 @@
  * want to track?", the prompt card, then which inbox it reads: with one inbox, a line
  * naming it (and a link to connect the other provider); with both, the inbox picker,
  * where the user picks exactly one for each workspace (nothing selected at first, Build
- * disabled until then). Build creates the workspace reading that inbox and opens it in
- * the same area. Steps change inside a transition so they slide calmly (StepTransition).
+ * disabled until then), and how many of the month's 5 new workspaces are left. Build
+ * creates the workspace reading that inbox and opens it in the same area. With both
+ * workspaces used, or the month's 5 created, the prompt is disabled and a card says why
+ * (the monthly one points at support@usedemux.com). Steps change inside a transition so they slide calmly (StepTransition).
  */
 import { ArrowRight, Lock, Mail } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -37,6 +39,7 @@ import {
   readable,
   useMailReturn,
 } from "@/lib/mail";
+import { allowanceLine, resetDay, SUPPORT_EMAIL } from "@/lib/allowance";
 import { PromptCard } from "./PromptCard";
 import { workspacePath } from "@/lib/workspaceUrl";
 
@@ -44,6 +47,7 @@ const RELOAD_CODES = [
   "mail_not_connected",
   "reconnect_required",
   "choose_inbox",
+  "monthly_limit_reached",
 ];
 
 export function CreateWorkspace() {
@@ -100,9 +104,12 @@ export function CreateWorkspace() {
 
   const ready = me !== null && workspaces !== null;
   const full = (workspaces?.length ?? 0) >= MAX_WORKSPACES;
+  const allowance = me?.new_workspaces ?? null;
+  const spent = !!allowance && allowance.remaining === 0; // the month's 5 are used
+  const blocked = full || spent;
   const step = !ready
     ? "loading"
-    : !full && (choosing || (mailboxes.length === 0 && !sample))
+    : !blocked && (choosing || (mailboxes.length === 0 && !sample))
       ? "connect"
       : "prompt";
   const problem = error ?? oauthError ?? loadError;
@@ -142,27 +149,31 @@ export function CreateWorkspace() {
             </div>
             <Reveal index={3} className="w-full max-w-[760px]">
               <PromptCard
-                disabled={full}
+                disabled={blocked}
                 blocked={!canBuild}
                 onBlocked={() => setNudge(true)}
                 onBuild={build}
               />
             </Reveal>
             {full ? (
-              <Reveal
-                index={4}
-                className="w-full max-w-[760px] rounded-[20px] bg-surface px-5 py-4 shadow-panel"
+              <LimitCard title="Workspace limit reached">
+                You can have {MAX_WORKSPACES} workspaces. Delete one to create a
+                new one.
+              </LimitCard>
+            ) : spent && allowance ? (
+              <LimitCard
+                title={`You've created ${allowance.limit} workspaces this month`}
               >
-                <div role="status">
-                  <p className="text-[15px] font-semibold text-ink">
-                    Workspace limit reached
-                  </p>
-                  <p className="mt-1 text-sm text-ink-2">
-                    You can have {MAX_WORKSPACES} workspaces. Delete one to
-                    create a new one.
-                  </p>
-                </div>
-              </Reveal>
+                You can create new ones again on {resetDay(allowance)}. Need one
+                sooner? Email{" "}
+                <a
+                  href={`mailto:${SUPPORT_EMAIL}`}
+                  className="font-medium text-violet hover:text-violet-ink hover:underline"
+                >
+                  {SUPPORT_EMAIL}
+                </a>
+                .
+              </LimitCard>
             ) : (
               <Reveal
                 index={4}
@@ -191,6 +202,15 @@ export function CreateWorkspace() {
                     />
                   )
                 )}
+                {allowance && (
+                  <p className="flex items-center gap-2 tabular">
+                    <span
+                      aria-hidden
+                      className="size-1.5 shrink-0 rounded-full bg-violet"
+                    />
+                    {allowanceLine(allowance)}
+                  </p>
+                )}
                 <p className="flex items-center gap-2">
                   <Lock size={14} aria-hidden /> Read-only. Demux never sends or
                   changes an email.
@@ -209,6 +229,27 @@ export function CreateWorkspace() {
         )}
       </StepTransition>
     </main>
+  );
+}
+
+/** Why the prompt is disabled: both workspaces used, or the month's allowance. */
+function LimitCard({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Reveal
+      index={4}
+      className="w-full max-w-[760px] rounded-[20px] bg-surface px-5 py-4 shadow-panel"
+    >
+      <div role="status">
+        <p className="text-[15px] font-semibold text-ink">{title}</p>
+        <p className="mt-1 text-sm text-ink-2">{children}</p>
+      </div>
+    </Reveal>
   );
 }
 

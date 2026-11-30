@@ -50,6 +50,8 @@ ALLOWED_FIELDS = {
     "id", "email", "name", "created_at", "last_active_at", "emails_processed",
     "emails_received_per_day", "cost_7d", "cost_30d", "cost_total", "mail_connected",
     "needs_reconnect", "mail_providers", "user", "mailbox_daily", "count",
+    # the user's new workspaces this month (counts and a date)
+    "allowance", "limit", "used", "remaining", "extra", "resets_at",
     # workspaces and runs
     "user_id", "prompt", "status", "last_synced_at", "record_count", "emails_per_day", "runs",
     "kind", "duration_s", "error_code", "run_id", "text", "workspace", "owner_email",

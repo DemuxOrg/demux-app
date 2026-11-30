@@ -109,7 +109,7 @@ HTTP request
 | `db/session.py` | The async engine and `get_session` (commit on success, rollback on error). |
 | `models/user.py`, `models/workspace.py` | Table definitions. `models/__init__.py` registers them so Alembic sees them. |
 | `schemas/workspace.py` | Pydantic request/response shapes (`WorkspaceCreate`, `WorkspaceRead`). API boundary only. |
-| `services/workspaces.py` | list / create / get / delete workspaces, the **max 2 per user** rule, and which of the user's inboxes each one reads (`mail_provider`, chosen at create). |
+| `services/workspaces.py` | list / create / get / delete workspaces, the **max 2 per user** rule, the **5 new per month** allowance (`workspace_creations`, plus extra from support in `workspace_allowance_grants`), and which of the user's inboxes each one reads (`mail_provider`, chosen at create). |
 | `services/users.py` | The user's first and last name (`PATCH /me`, from the profile page). |
 | `api/deps.py` | `get_current_user`: resolves the better-auth session cookie to a verified user (dev user with Gmail in `ENV=test`). `get_entitled_user`: 402 without access. `get_stripe`: the Stripe client. |
 | `api/routes/auth.py` | Mail connections: `/auth/{google,microsoft}/login?next=` (→ the provider → `/callback`, needs a signed-in user, returns to the page it started from, or to `&workspace=<id>`; reconnecting an inbox a workspace reads must be the same account), `GET` / `PATCH /me` (with the user's inboxes) and `DELETE /me/mailboxes/{id}`. |

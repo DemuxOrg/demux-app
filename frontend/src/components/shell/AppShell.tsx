@@ -93,7 +93,13 @@ function useDesktop(): boolean {
   );
 }
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({
+  children,
+  beta,
+}: {
+  children: ReactNode;
+  beta?: ReactNode; // the Beta tag after the sidebar's lockup (IS_BETA), from the server
+}) {
   const [me, setMe] = useState<Me | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -241,6 +247,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             closeRef={closeRef}
             onClose={() => setOpen(false)}
             onNavigate={onNavigate}
+            beta={beta}
           />
         </aside>
         <div className="min-w-0 flex-1">
