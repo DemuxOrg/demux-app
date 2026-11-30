@@ -8,11 +8,11 @@ MICROSOFT_CLIENT_SECRET=<client secret Value>
 MICROSOFT_TENANT=common
 ```
 
-It takes about 10 minutes. Register the app with the Microsoft account that will own it (for example `usedemux@outlook.com`). Any Outlook user can then connect their own mailbox to a Demux workspace.
+It takes about 10 minutes. Register the app with the Microsoft account that will own it (for example `usedemux@outlook.com`). Any Outlook user can then connect their own mailbox to their Demux account.
 
 ## How it fits together
 
-- Every workspace reads **one** inbox, Gmail or Outlook, through its own connection (`mail_connections` table). A user's two workspaces are isolated. They can read two Gmails, a Gmail and an Outlook, or two Outlooks.
+- Inboxes belong to the account: a user connects Gmail, Outlook or both, one of each (`mail_connections` table). Every workspace reads **one** of them (`workspaces.mail_provider`); with both connected, the create page asks which.
 - The backend owns the OAuth flow, the same way it does for Gmail. The browser goes to `/api/v1/auth/microsoft/login`, Microsoft sends it back to `/api/v1/auth/microsoft/callback`, and the tokens are stored Fernet-encrypted. The frontend never sees them.
 - Scopes: `Mail.Read` (read mail, never send or change it), `User.Read` (the mailbox address), `offline_access` (a refresh token, so syncing keeps working), plus `openid email profile`.
 - The agent keeps writing Gmail-style searches. `backend/app/mail/kql.py` translates them into Graph's KQL `$search`, and `backend/app/mail/outlook.py` reads the conversations.
@@ -96,9 +96,9 @@ make restart        # Docker stack; natively, restart `make backend` and `make w
 2. Open <http://localhost:3000>, sign in, and click **Create workspace**.
 3. Click **Continue with Microsoft**, pick the Outlook account (`usedemux@outlook.com`), and accept *Read your mail* and *Maintain access to data you have given it access to*. Microsoft shows "unverified" until the publisher is verified; that's expected in development.
 4. You're back on the create page with **Reading usedemux@outlook.com** under the prompt. Type a prompt ("Track my invoices") and click **Build**.
-5. For the second workspace, click **Create workspace** again and pick Gmail (or another Outlook). **Profile → Inboxes** lists each workspace's inbox. There you can reconnect or disconnect one without touching the other.
+5. To add Gmail too, click **Connect Gmail** under the prompt (or **Profile → Inboxes → Connect**). With both connected, the create page shows a **Gmail / Outlook** picker under the prompt: pick one for each workspace. **Profile → Inboxes** lists both, the workspaces reading each, and lets you reconnect or disconnect one without touching the other.
 
-With `DEV_FAKE_MAILBOX` set (dev only), workspaces that have a real inbox read that inbox. Only a workspace created without one reads the sample mailbox.
+With `DEV_FAKE_MAILBOX` set (dev only), workspaces that read a real inbox read that inbox. Only a workspace created while no inbox is connected reads the sample mailbox.
 
 ## Troubleshooting
 
@@ -110,7 +110,7 @@ With `DEV_FAKE_MAILBOX` set (dev only), workspaces that have a real inbox read t
 | `AADSTS700016: Application ... was not found` | `MICROSOFT_CLIENT_ID` is wrong (or the app was deleted). |
 | `AADSTS7000215: Invalid client secret` | You copied the *Secret ID* instead of the *Value*, or the secret expired. Create a new one. |
 | Back on Demux with "Demux needs permission to read your Outlook mail" | `Mail.Read` was not granted. Check step 4 and connect again. |
-| "This workspace reads … Sign in with that account to reconnect it." | Reconnect must use the same Microsoft account the workspace already reads. To read another inbox, create a new workspace. |
+| "Your workspaces read … Sign in with that account to reconnect it." | Reconnect must use the same Microsoft account your workspaces already read. To read another Outlook, disconnect it in **Profile → Inboxes** first, then connect the other account (the workspaces reading Outlook then read it). |
 | Workspace shows **Outlook needs reconnecting** | Microsoft rejected the refresh token: the user revoked access at account.live.com/consent/Manage, changed their password, or didn't use Demux for 90 days. Click **Reconnect Outlook**. |
 
 ## Before production

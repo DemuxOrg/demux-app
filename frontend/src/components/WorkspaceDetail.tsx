@@ -46,7 +46,7 @@ import { BuildCard } from "@/components/workspace/BuildCard";
 import { LiveFrame } from "@/components/workspace/LiveFrame";
 import { MoreMenu } from "@/components/workspace/MoreMenu";
 import { api, ApiError, handleAuthError } from "@/lib/api";
-import { PROVIDERS, readable, reconnectUrl, useMailReturn } from "@/lib/mail";
+import { connectMailUrl, PROVIDERS, readable, useMailReturn } from "@/lib/mail";
 import { saveDraftPrompt } from "@/lib/draft";
 import { useRecordDrip, type Data } from "@/lib/useRecordDrip";
 import { useReducedMotion } from "@/lib/useReducedMotion";
@@ -86,21 +86,22 @@ export function WorkspaceDetail({ id }: { id: string }) {
   }, [status, wsName, reloadList]);
 
   const active = !!ws?.active_run;
-  // The workspace's own inbox (Gmail or Outlook): a banner while it can't be read, and
-  // the provider's answer after a reconnect (theme.md §8.4).
+  // The inbox it reads, the user's Gmail or Outlook: a banner while it can't be read
+  // (not connected, or needs reconnecting), and the provider's answer after a reconnect
+  // (theme.md §8.4).
+  const provider = ws?.mail_provider ?? null;
   const mailbox = ws?.mailbox ?? null;
+  const unreadable =
+    provider !== null && (mailbox === null || !readable(mailbox));
   const mailReturn = useMailReturn();
   const [mailErrorSeen, setMailErrorSeen] = useState(false);
   const mailError = mailErrorSeen
     ? null
     : mailReturn.code === "wrong_account" && mailbox
-      ? `This workspace reads ${mailbox.email}. Sign in with that account to reconnect it.`
+      ? `Your workspaces read ${mailbox.email}. Sign in with that account to reconnect it.`
       : mailReturn.error;
   const hasBanner =
-    (mailbox !== null && !readable(mailbox)) ||
-    !!mailError ||
-    !!actionError ||
-    !!(error && ws);
+    unreadable || !!mailError || !!actionError || !!(error && ws);
   const buildRun = ws?.active_run?.kind === "build" ? ws.active_run : null;
   const building = ws?.status === "building" || !!buildRun;
   const failed = ws?.status === "failed" && !building;
@@ -290,19 +291,22 @@ export function WorkspaceDetail({ id }: { id: string }) {
 
   const banners = (
     <>
-      {mailbox && !readable(mailbox) && (
+      {unreadable && provider && ws && (
         <div className="glass flex flex-wrap items-center gap-3 rounded-lg px-5 py-3 shadow-glass">
           <p className="min-w-0 flex-1 text-sm">
-            {PROVIDERS[mailbox.provider].label}{" "}
-            {mailbox.needs_reconnect ? "needs reconnecting" : "is disconnected"}
-            . Reconnect to keep this workspace updated.
+            {mailbox
+              ? `${PROVIDERS[provider].label} needs reconnecting. Reconnect to keep this workspace updated.`
+              : `${PROVIDERS[provider].label} isn't connected. Connect it to keep this workspace updated.`}
           </p>
           <ButtonLink
-            href={reconnectUrl(mailbox, "workspace")}
+            href={connectMailUrl(provider, {
+              next: "workspace",
+              workspace: ws.id,
+            })}
             external
             size="sm"
           >
-            Reconnect {PROVIDERS[mailbox.provider].label}
+            {mailbox ? "Reconnect" : "Connect"} {PROVIDERS[provider].label}
           </ButtonLink>
         </div>
       )}

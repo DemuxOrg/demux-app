@@ -180,11 +180,10 @@ export function AccountMenu({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
-/** theme.md §7.13: which inboxes the user's workspaces read. */
+/** theme.md §7.13: the inboxes connected to the account. */
 function inboxLine(mailboxes: Mailbox[]): string {
-  const used = mailboxes.filter((m) => m.workspace_id !== null);
-  if (used.some((m) => m.needs_reconnect)) return "An inbox needs reconnecting";
-  const read = [...new Set(used.filter(readable).map((m) => m.email))];
+  if (mailboxes.some((m) => !readable(m))) return "An inbox needs reconnecting";
+  const read = mailboxes.map((m) => m.email);
   if (read.length === 0) return "No inbox connected";
   if (read.length === 1) return `Reading ${read[0]}`;
   return `Reading ${read.length} inboxes`;

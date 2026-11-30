@@ -1,21 +1,22 @@
 """Mail connections (backend-owned Google and Microsoft OAuth) and `/me`.
 
 Login itself (email + password, emailed code) is better-auth in the Next.js app. Here a
-signed-in user connects the mailbox a workspace reads, Gmail or Outlook:
+signed-in user connects their inboxes to their account, Gmail and/or Outlook (one of
+each), which their workspaces then read:
 
-- `GET /auth/{google|microsoft}/login?next=new`: for their next workspace (the create
-  page). The connection waits for the workspace and is attached when it is created.
-- `...?workspace=<id>&next=workspace|profile`: reconnects that workspace's mailbox; it
-  must be the same account (a workspace never quietly switches mailbox).
+- `GET /auth/{google|microsoft}/login?next=new|profile`: connect (or reconnect) that
+  provider. While a workspace reads it, it must be the same account again (a workspace
+  never quietly switches mailbox); to switch, the user disconnects it first.
+- `...&next=workspace&workspace=<id>`: the same, back to that workspace's page.
 
 The browser goes to the provider and back to `/auth/{provider}/callback`, which stores
 the tokens encrypted on the connection and redirects to the frontend page the flow
 started from (`?next=`, from a fixed list) with `?mail=connected&provider=…` or
 `?error=<code>&provider=…`. The frontend never sees a mail token.
 
-`/me` reads the signed-in user, including their mailboxes and their access
+`/me` reads the signed-in user, including their inboxes and their access
 (subscription, trial, free access, or none); `PATCH /me` edits their first and last
-name; `DELETE /me/mailboxes/{id}` disconnects one mailbox (open without a subscription:
+name; `DELETE /me/mailboxes/{id}` disconnects one inbox (open without a subscription:
 anyone may cut Demux off their mail); `POST /me/access/refresh` re-reads their
 subscription from Stripe (the "Check again" button after subscribing).
 """
@@ -125,21 +126,17 @@ async def mail_login(
         return _frontend("/login")
     if not _configured(provider):
         raise NotConfiguredError(f"{provider.label} connection is not configured on this server.")
-    login_hint = None
     workspace_id = _workspace_id(workspace)
-    if workspace_id is not None:
-        # Reconnecting: only the user's own workspace, and suggest its account.
-        if (
-            await session.scalar(
-                select(Workspace.id).where(
-                    Workspace.id == workspace_id, Workspace.user_id == user.id
-                )
-            )
-            is None
-        ):
-            raise NotFoundError("Workspace not found.")
-        conn = await connections.for_workspace(session, user.id, workspace_id)
-        login_hint = conn.email if conn and conn.provider is provider else None
+    if workspace_id is not None and (
+        await session.scalar(
+            select(Workspace.id).where(Workspace.id == workspace_id, Workspace.user_id == user.id)
+        )
+        is None
+    ):
+        raise NotFoundError("Workspace not found.")  # only back to the user's own
+    # Reconnecting: suggest the account already connected.
+    conn = await connections.for_provider(session, user.id, provider)
+    login_hint = conn.email if conn else None
     nonce, state = make_state()
     resp = RedirectResponse(module.authorization_url(state, login_hint), status_code=302)
     cookies = {
@@ -190,22 +187,12 @@ async def mail_callback(
     if not module.has_mail_scope(identity.scope):
         return fail("scope_missing")
     try:
-        if workspace_id is not None:
-            await connections.reconnect(session, user.id, workspace_id, provider, identity, tokens)
-        else:
-            await connections.save_next(session, user.id, provider, identity, tokens)
+        await connections.save(session, user.id, provider, identity, tokens)
     except connections.WrongAccountError:
         return fail("wrong_account")
     except connections.NoRefreshTokenError:
         return fail("no_offline_access")
-    except NotFoundError:
-        return fail("not_found")
-    logger.info(
-        "mailbox connected: user=%s provider=%s workspace=%s",
-        user.id,
-        provider.value,
-        workspace_id,
-    )
+    logger.info("mailbox connected: user=%s provider=%s", user.id, provider.value)
     resp = _frontend(back, mail="connected", provider=provider.value)
     for name in (STATE_COOKIE, NEXT_COOKIE, WORKSPACE_COOKIE):
         resp.delete_cookie(name, path=COOKIE_PATH)
@@ -215,19 +202,13 @@ async def mail_callback(
 async def _me(session: AsyncSession, user: User) -> Me:
     a = await access.for_user(session, user)
     conns = await connections.list_for_user(session, user.id)
-    names = dict(
-        (
-            await session.execute(
-                select(Workspace.id, Workspace.name).where(Workspace.user_id == user.id)
-            )
-        ).all()
-    )
+    names = await connections.workspace_names(session, user.id)
     return Me(
         email=user.email,
         name=user.name,
         first_name=user.first_name,
         last_name=user.last_name,
-        mailboxes=[mailbox_read(c, names.get(c.workspace_id)) for c in conns],
+        mailboxes=[mailbox_read(c, names.get(c.provider)) for c in conns],
         mail_providers=[p.value for p in connections.configured_providers()],
         sample_mailbox=connections.sample_mailbox(),
         is_admin=is_admin(user),
@@ -252,7 +233,8 @@ async def update_me(body: MeUpdate, user: CurrentUser, session: SessionDep) -> M
 
 @router.delete("/me/mailboxes/{mailbox_id}", response_model=Me)
 async def disconnect_mailbox(mailbox_id: uuid.UUID, user: CurrentUser, session: SessionDep) -> Me:
-    """Disconnect one mailbox. Its workspace stays; syncing pauses until reconnected."""
+    """Disconnect one inbox. The workspaces reading it stay; they pause until it is
+    connected again."""
     await connections.disconnect(session, user.id, mailbox_id)
     logger.info("mailbox disconnected: user=%s mailbox=%s", user.id, mailbox_id)
     return await _me(session, user)

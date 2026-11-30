@@ -4,6 +4,8 @@ Responsible for the Workspace model: the user's prompt plus the three things the
 edits — `app_html` (the generated interface), `data` (records by type, see the build
 spec §2.1) and `guide` (the agent's own notes). `config` holds `{"queries": [...]}`.
 `palette` is the look the user picked for the app (frontend/theme.md §10.3).
+`mail_provider` is the user's inbox it reads (their Gmail or Outlook connection,
+app/models/connection.py); NULL only in dev, for the sample mailbox.
 Deleting a user cascades to their workspaces.
 """
 
@@ -18,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, IdMixin, TimestampMixin
+from app.models.connection import MAIL_PROVIDER_ENUM, MailProvider
 
 SHORT_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 SHORT_ID_LENGTH = 8
@@ -82,3 +85,6 @@ class Workspace(IdMixin, TimestampMixin, Base):
     )
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Which of the user's connected inboxes it reads; it stays set while that inbox is
+    # disconnected (syncing pauses until the user connects it again).
+    mail_provider: Mapped[MailProvider | None] = mapped_column(MAIL_PROVIDER_ENUM, nullable=True)

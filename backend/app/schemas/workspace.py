@@ -28,28 +28,23 @@ class AccessInfo(BaseModel):
 
 
 class MailboxRead(BaseModel):
-    """A mail connection: the Gmail or Outlook one workspace reads."""
+    """A connected inbox, the user's Gmail or Outlook (at most one of each)."""
 
     id: uuid.UUID
     provider: MailProviderId
     email: str  # the mailbox address, may differ from the login email
-    # None: connected on the create page, waiting for the user's next workspace.
-    workspace_id: uuid.UUID | None
-    workspace_name: str | None
-    connected: bool  # False once the user disconnected it (syncing paused)
+    workspace_names: list[str]  # the user's workspaces reading it, oldest first
     needs_reconnect: bool  # the provider rejected the tokens: sign in again
     created_at: datetime
 
 
-def mailbox_read(conn: MailConnection, workspace_name: str | None = None) -> MailboxRead:
+def mailbox_read(conn: MailConnection, workspace_names: list[str] | None = None) -> MailboxRead:
     return MailboxRead(
         id=conn.id,
         provider=conn.provider.value,
         email=conn.email,
-        workspace_id=conn.workspace_id,
-        workspace_name=workspace_name,
-        connected=bool(conn.refresh_token_enc),
-        needs_reconnect=conn.needs_reconnect,
+        workspace_names=workspace_names or [],
+        needs_reconnect=conn.needs_reconnect or not conn.refresh_token_enc,
         created_at=conn.created_at,
     )
 
@@ -59,11 +54,11 @@ class Me(BaseModel):
     name: str
     first_name: str  # asked at sign-up; "" for accounts created before that
     last_name: str
-    # Every mailbox the user connected: one per workspace, plus (workspace_id None) the
-    # one waiting for their next workspace. Each workspace reads only its own.
+    # The inboxes the user connected, Gmail first: none, one or both. Each workspace
+    # reads one of them; with both, creating a workspace must choose (`mail_provider`).
     mailboxes: list[MailboxRead]
     mail_providers: list[MailProviderId]  # the ones this server can connect
-    # Dev only: a workspace created without a mailbox reads the sample (fake) mailbox.
+    # Dev only: a workspace created without an inbox reads the sample (fake) mailbox.
     sample_mailbox: bool = False
     is_admin: bool = False  # may open /admin
     access: AccessInfo  # "none": the app answers 402 and shows the subscribe screen
@@ -80,9 +75,9 @@ class MeUpdate(BaseModel):
 class WorkspaceCreate(BaseModel):
     prompt: str = Field(min_length=3, max_length=4000)
     name: str | None = Field(default=None, max_length=200)
-    # The mailbox it reads (one not used by a workspace yet). Default: the one waiting
-    # for the user's next workspace.
-    mailbox_id: uuid.UUID | None = None
+    # Which of the user's connected inboxes it reads. Optional while only one is
+    # connected; required with both (409 `choose_inbox`).
+    mail_provider: MailProviderId | None = None
 
 
 class WorkspaceRename(BaseModel):
@@ -174,7 +169,9 @@ class WorkspaceDetail(BaseModel):
     last_error: str | None
     can_undo: bool
     created_at: datetime
-    mailbox: MailboxRead | None = None  # None: no mailbox (dev sample mailbox)
+    mail_provider: MailProviderId | None = None  # None: the dev sample mailbox
+    # The user's connection for `mail_provider`; None while it isn't connected.
+    mailbox: MailboxRead | None = None
 
 
 class AppDoc(BaseModel):
