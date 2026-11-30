@@ -1,4 +1,4 @@
-/** `/login`: sign in or create an account (email + password, then a 6-digit code). */
+/** `/login`: sign in with an emailed code (password as the fallback), or create an account. */
 import type { Metadata } from "next";
 import { Lockup } from "@/components/brand/Logo";
 import { PageTransition } from "@/components/motion/PageTransition";

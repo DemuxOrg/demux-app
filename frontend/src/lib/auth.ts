@@ -1,6 +1,15 @@
 /**
- * Login (server only): better-auth with email + password and a 6-digit emailed code.
+ * Login (server only): better-auth with a 6-digit emailed code, and a password.
  *
+ * - Sign in takes no password: the email, then a code (`emailOtp` type "sign-in"). The
+ *   password is the fallback for when the code can't be emailed (theme.md §8.0): a
+ *   failed send answers 503 `CODE_NOT_SENT` (the after hook below), and the login page
+ *   then offers it.
+ * - One account per email: a sign-up for an email that already has an account is
+ *   refused with `USER_ALREADY_EXISTS` (the before hook). better-auth's own answer is a
+ *   fake success, so the address can't be probed, which looked like a second account.
+ *   Sign-up is limited to paying customers, so saying so gives little away. Asking for
+ *   a sign-in code for an unknown email says so too (`USER_NOT_FOUND`).
  * - Sign up asks for first name, last name, email and password (`additionalFields`:
  *   `firstName` / `lastName` → `first_name` / `last_name`, which greet the user and are
  *   editable on the profile page through the backend's PATCH /me).
@@ -9,8 +18,9 @@
  *   the API (`assertSignupAllowed`, lib/access.ts) before any row is written, whatever
  *   the path that creates the user. The email-code plugin cannot create users.
  * - Sign up creates an unverified user and emails a code (valid 10 minutes). Entering
- *   the code verifies the email and signs the user in. Unverified users cannot sign in:
- *   trying sends a fresh code.
+ *   the code verifies the email and signs the user in. Unverified users cannot sign in
+ *   with their password: trying sends a fresh code. Signing in with a code verifies the
+ *   email, and better-auth then drops a password set before it was proven.
  * - Tables live in the shared Postgres and are created by the backend's Alembic
  *   migrations (`backend/app/models/auth.py`), not by better-auth. The field maps below
  *   point better-auth's camelCase names at our snake_case columns; better-auth checks the
@@ -20,6 +30,7 @@
  */
 import "server-only";
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { emailOTP } from "better-auth/plugins";
 import { Pool } from "pg";
@@ -31,6 +42,20 @@ const timestamps = {
   updatedAt: "updated_at",
 } as const;
 const cookieDomain = process.env.AUTH_COOKIE_DOMAIN;
+
+const SEND_CODE = "/email-otp/send-verification-otp";
+
+/** Sign-in codes that couldn't be emailed during the current request, by address. */
+const unsent = new Set<string>();
+
+function bodyEmail(body: unknown): string {
+  const email = (body as { email?: unknown } | undefined)?.email;
+  return typeof email === "string" ? email.trim().toLowerCase() : "";
+}
+
+function bodyType(body: unknown): unknown {
+  return (body as { type?: unknown } | undefined)?.type;
+}
 
 export const auth = betterAuth({
   appName: "Demux",
@@ -87,6 +112,35 @@ export const auth = betterAuth({
     fields: { expiresAt: "expires_at", ...timestamps },
   },
 
+  hooks: {
+    before: createAuthMiddleware(async (ctx) => {
+      const email = bodyEmail(ctx.body);
+      if (!email) return;
+      if (ctx.path === "/sign-up/email") {
+        if (await ctx.context.internalAdapter.findUserByEmail(email))
+          throw new APIError("UNPROCESSABLE_ENTITY", {
+            code: "USER_ALREADY_EXISTS",
+            message: "There's already an account with this email.",
+          });
+      } else if (ctx.path === SEND_CODE && bodyType(ctx.body) === "sign-in") {
+        if (!(await ctx.context.internalAdapter.findUserByEmail(email)))
+          throw new APIError("BAD_REQUEST", {
+            code: "USER_NOT_FOUND",
+            message: "There's no Demux account for this email.",
+          });
+      }
+    }),
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== SEND_CODE || bodyType(ctx.body) !== "sign-in") return;
+      // better-auth reports success even when the email failed: say so.
+      if (unsent.delete(bodyEmail(ctx.body)))
+        throw new APIError("SERVICE_UNAVAILABLE", {
+          code: "CODE_NOT_SENT",
+          message: "We couldn't send a code just now.",
+        });
+    }),
+  },
+
   databaseHooks: {
     user: {
       create: {
@@ -117,14 +171,16 @@ export const auth = betterAuth({
       overrideDefaultEmailVerification: true,
       disableSignUp: true, // accounts are created only by email + password sign-up
       async sendVerificationOTP({ email, otp, type }) {
-        // Not awaited by the caller's response timing: a slow mail server must not reveal
-        // whether an address has an account.
-        sendOtpEmail(email, otp, type).catch((e) =>
+        const sending = sendOtpEmail(email, otp, type).catch((e) => {
           console.error(
-            "sign-in code email failed:",
+            `${type} code email failed:`,
             e instanceof Error ? e.message : e,
-          ),
-        );
+          );
+          if (type === "sign-in") unsent.add(email.trim().toLowerCase());
+        });
+        // Sign-in codes are awaited, so a failed email can offer the password (the
+        // after hook). The others go out in the background.
+        if (type === "sign-in") await sending;
       },
     }),
     nextCookies(), // keep last: lets server actions set the session cookie

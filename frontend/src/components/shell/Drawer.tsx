@@ -1,15 +1,22 @@
 "use client";
 
 /**
- * The app sidebar's contents (theme.md §7.13): the lockup with the close button on its
- * right, Create workspace (while a slot is free), the Workspaces disclosure, and the
+ * The app sidebar's contents (theme.md §7.13): the lockup (and the Beta tag while
+ * IS_BETA is on) with the close button on its right, Create workspace (while a slot is free), the Workspaces disclosure, and the
  * account row at the bottom (its card holds Profile and Log out). It stays mounted; AppShell and globals.css open
  * and close it, and `inert` keeps a closed sidebar out of the tab order.
  */
 import { ChevronDown, PanelLeftClose, Plus } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Suspense, useId, useState, type CSSProperties, type Ref } from "react";
+import {
+  Suspense,
+  useId,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { Lockup } from "@/components/brand/Logo";
 import { activityLabel, WorkspaceDot } from "@/components/StatusChip";
 import { Spinner } from "@/components/ui/Spinner";
@@ -26,6 +33,7 @@ type Props = {
   closeRef: Ref<HTMLButtonElement>;
   onClose: () => void;
   onNavigate: () => void;
+  beta?: ReactNode;
 };
 
 export function Drawer(props: Props) {
@@ -45,6 +53,7 @@ function LiveDrawer(props: Props) {
 function DrawerPanel({
   open,
   closeRef,
+  beta,
   onClose,
   onNavigate,
   pathname,
@@ -61,14 +70,17 @@ function DrawerPanel({
       className="dmx-sidebar-panel absolute top-3 bottom-3 left-3 flex w-[min(300px,calc(100vw-24px))] flex-col rounded-xl bg-surface p-3 shadow-panel"
     >
       <div className="dmx-drawer-item -mt-1.5 flex h-11 items-center justify-between gap-2">
-        <Link
-          href="/workspaces"
-          onClick={onNavigate}
-          aria-label="Demux home: your workspaces"
-          className="rounded-full px-2 py-1.5"
-        >
-          <Lockup size={28} />
-        </Link>
+        <div className="flex min-w-0 items-center gap-0">
+          <Link
+            href="/workspaces"
+            onClick={onNavigate}
+            aria-label="Demux home: your workspaces"
+            className="rounded-full px-2 py-1.5"
+          >
+            <Lockup size={28} />
+          </Link>
+          {beta}
+        </div>
         <button
           ref={closeRef}
           type="button"

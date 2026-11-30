@@ -1,5 +1,6 @@
 """`/api/v1/admin`: usage, costs, the demo inbox, access (free-access grants, Stripe
-customers) and agent evals, for Demux staff only.
+customers), extra new workspaces for a user this month, and agent evals, for Demux
+staff only.
 
 Every route depends on `get_admin_user` (router level): 401 without a session, the same
 404 as an unknown URL for anyone who is not an admin, and one `admin_audit` row per
@@ -18,8 +19,11 @@ from app.api.routes.billing import StripeUnavailableError
 from app.billing.stripe_api import StripeError
 from app.core.config import settings
 from app.core.errors import NotFoundError, ValidationError
+from app.models.user import User
 from app.schemas.admin import (
     AdminAccessState,
+    AdminAllowance,
+    AdminAllowanceCreate,
     AdminCustomer,
     AdminGrant,
     AdminGrantCreate,
@@ -56,6 +60,7 @@ from app.schemas.admin import (
 )
 from app.services import access, billing, demo, evals
 from app.services import admin as service
+from app.services import workspaces as workspaces_service
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(get_admin_user)])
 
@@ -110,7 +115,24 @@ async def user_detail(user_id: uuid.UUID, session: SessionDep) -> AdminUserDetai
         user=AdminUserRow.model_validate(d.user),
         mailbox_daily=[DailyCount(date=day, count=n) for day, n in d.mailbox_daily],
         workspaces=[AdminWorkspace.model_validate(w) for w in d.workspaces],
+        allowance=_allowance(await workspaces_service.monthly_allowance(session, user_id)),
     )
+
+
+def _allowance(a: workspaces_service.MonthlyAllowance) -> AdminAllowance:
+    return AdminAllowance(
+        limit=a.limit, used=a.used, remaining=a.remaining, extra=a.extra, resets_at=a.resets_at
+    )
+
+
+@router.post("/users/{user_id}/allowance", response_model=AdminAllowance)
+async def give_allowance(
+    user_id: uuid.UUID, body: AdminAllowanceCreate, admin: AdminUser, session: SessionDep
+) -> AdminAllowance:
+    """Let a user create `extra` more workspaces this month (they asked support)."""
+    if await session.get(User, user_id) is None:
+        raise NotFoundError("User not found.")
+    return _allowance(await workspaces_service.give_extra(session, user_id, body.extra, admin.id))
 
 
 @router.get("/workspaces/{workspace_id}", response_model=AdminWorkspaceDetail)

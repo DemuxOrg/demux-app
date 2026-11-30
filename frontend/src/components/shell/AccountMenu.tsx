@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
+import { allowanceLine } from "@/lib/allowance";
 import type { Mailbox, Me } from "@/lib/api";
 import { readable } from "@/lib/mail";
 import { authClient } from "@/lib/auth-client";
@@ -100,6 +101,11 @@ export function AccountMenu({ onNavigate }: { onNavigate: () => void }) {
                 {workspaces.length} of {MAX_WORKSPACES} workspaces
               </p>
             )}
+            <p
+              className={`tabular ${me.new_workspaces.remaining === 0 ? "text-danger" : ""}`}
+            >
+              {allowanceLine(me.new_workspaces)}
+            </p>
           </div>
           <div className="border-t border-line-soft pt-1">
             <Link

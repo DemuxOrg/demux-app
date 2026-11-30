@@ -49,6 +49,15 @@ def mailbox_read(conn: MailConnection, workspace_names: list[str] | None = None)
     )
 
 
+class NewWorkspaces(BaseModel):
+    """The monthly allowance of new workspaces (app/services/workspaces.py)."""
+
+    limit: int
+    used: int  # created this calendar month (UTC), deleted ones included
+    remaining: int
+    resets_at: datetime  # when `used` starts over: the 1st of next month, 00:00 UTC
+
+
 class Me(BaseModel):
     email: str  # login email (better-auth)
     name: str
@@ -61,6 +70,7 @@ class Me(BaseModel):
     # Dev only: a workspace created without an inbox reads the sample (fake) mailbox.
     sample_mailbox: bool = False
     is_admin: bool = False  # may open /admin
+    new_workspaces: NewWorkspaces  # 0 remaining: creating a workspace is refused
     access: AccessInfo  # "none": the app answers 402 and shows the subscribe screen
 
 
