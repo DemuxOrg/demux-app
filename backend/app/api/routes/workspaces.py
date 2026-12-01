@@ -4,6 +4,10 @@ A workspace reads one of the user's connected inboxes (`mail_provider`, and `mai
 in the detail): creating one takes `mail_provider`, required when both Gmail and
 Outlook are connected.
 
+`GET /{id}/email?thread=…` is the one that answers with a redirect: "Open email" in an
+app opens it in a new tab, and it sends the browser to that email in the workspace's
+inbox (app/services/email_links.py).
+
 Each handler parses input, calls a service with the current user's id, and returns a
 schema. `{workspace_id}` is the UUID or the `short_id` in the workspace's URL. Unknown
 or foreign ids are 404. Users without access (no subscription, trial or
@@ -16,12 +20,14 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy import exists, select
 
 from app.agent.default_app import DEFAULT_APP
 from app.agent.palettes import PALETTES, valid_palette
 from app.agent.shell import app_runtime, shell_head
 from app.api.deps import CurrentUser, SessionDep, WorkspaceId, get_entitled_user
+from app.core.config import settings
 from app.models.connection import MailProvider
 from app.models.run import Change, Run, RunKind
 from app.models.workspace import Workspace
@@ -44,7 +50,7 @@ from app.schemas.workspace import (
     WorkspaceSummary,
     mailbox_read,
 )
-from app.services import connections, store
+from app.services import connections, email_links, store
 from app.services import runs as runs_service
 from app.services import setup as setup_service
 from app.services import workspaces as service
@@ -235,6 +241,24 @@ async def get_app(workspace_id: WorkspaceId, session: SessionDep, user: CurrentU
 async def get_data(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
     w = await service.get_workspace(session, user.id, workspace_id)
     return DataDoc(data=w.data or {}, version=w.data_version)
+
+
+@router.get("/{workspace_id}/email", response_class=RedirectResponse, status_code=302)
+async def open_email(
+    workspace_id: WorkspaceId,
+    session: SessionDep,
+    user: CurrentUser,
+    thread: str = Query(min_length=1, max_length=email_links.MAX_THREAD_ID),
+):
+    """Redirects to a record's source email in the inbox the workspace reads (Gmail or
+    Outlook). An inbox that can't be read sends the user back to the workspace, whose
+    banner asks them to reconnect it."""
+    w = await service.get_workspace(session, user.id, workspace_id)
+    try:
+        url = await email_links.email_url(session, w, thread)
+    except email_links.InboxUnreadableError:
+        url = f"{settings.FRONTEND_URL}/workspaces/{w.short_id}"
+    return RedirectResponse(url, status_code=302)
 
 
 @router.get("/{workspace_id}/guide", response_model=GuideDoc)

@@ -1,6 +1,8 @@
 /**
  * Root layout: Instrument Sans, global tokens, and the sky backdrop with grain that
- * stays put while pages transition on top of it (theme.md §4, §5).
+ * stays put while pages transition on top of it (theme.md §4, §5). The manifest and the
+ * Apple tags let Demux be added to a phone's home screen and open full screen (§8.4c);
+ * a workspace's App alone page swaps them for its own.
  */
 import type { Metadata, Viewport } from "next";
 import { Instrument_Sans } from "next/font/google";
@@ -17,6 +19,9 @@ export const metadata: Metadata = {
   title: { default: "Demux", template: "%s · Demux" },
   description:
     "Turn your inbox into workspaces that keep themselves up to date.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: { capable: true, title: "Demux", statusBarStyle: "default" },
+  icons: { apple: "/apple-touch-icon.png" },
 };
 
 export const viewport: Viewport = { themeColor: "#5EA7F4" };

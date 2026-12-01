@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.agent.appcheck import check_app, static_problems
+from app.agent.appcheck import PHONE_PROBLEM, check_app, hard_problems, static_problems
 from app.agent.default_app import DEFAULT_APP
 from app.agent.shell import app_runtime, build_srcdoc, studio_app
 from tests.helpers import GOOD_APP
@@ -349,3 +349,39 @@ async def test_count_up_passes_through_in_between_values():
 
 async def test_preview_app_passes_the_checks():
     assert await check_app(DEFAULT_APP, DATA) == []
+
+
+# ------------------------------------------------------------------ phones
+
+WIDE_APP = studio_app("""
+function App({ data }) {
+  return (
+    <div className="p-4">
+      <h1>Loans</h1>
+      <div className="flex gap-4">
+        {records(data, "loan").map((r) => (
+          <div key={r.id} className="w-[600px] shrink-0">{r.title}</div>
+        ))}
+      </div>
+    </div>
+  );
+}
+""")
+
+
+async def test_a_page_wider_than_a_phone_is_a_soft_problem_naming_the_cause():
+    problems = await check_app(WIDE_APP, DATA)
+    assert len(problems) == 1 and problems[0].startswith(PHONE_PROBLEM), problems
+    assert "scrolls sideways" in problems[0]
+    assert 'class="w-[600px] shrink-0"' in problems[0]
+    assert hard_problems(problems) == []
+
+
+async def test_wide_content_in_its_own_scroll_container_fits_a_phone():
+    app = WIDE_APP.replace('className="flex gap-4"', 'className="flex gap-4 overflow-x-auto"')
+    assert await check_app(app, DATA) == []
+
+
+def test_hard_problems_keep_everything_but_the_phone_layout():
+    soft = f"{PHONE_PROBLEM} the page is 600px wide and scrolls sideways."
+    assert hard_problems([soft, "render error: boom"]) == ["render error: boom"]

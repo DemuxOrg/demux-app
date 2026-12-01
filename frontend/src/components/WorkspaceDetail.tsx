@@ -17,6 +17,8 @@
  *   closed here), so its own look never sits inside Demux's sky. Demux's controls float
  *   over its top-right corner (§7.11 floating bar): sync status or the run chip, and ⋯
  *   (Rename, Open in new tab, Delete). No Undo and no chat in the MVP, no sync button.
+ *   On a phone the browser's bars and the page behind the app take the app's own
+ *   colours instead of the sky (§8.4c, `useAppChrome`).
  * - Building and ready share one app frame: the frame is never reloaded when the build
  *   ends (only a new app swaps it, without a blank).
  *
@@ -48,6 +50,7 @@ import { MoreMenu } from "@/components/workspace/MoreMenu";
 import { api, ApiError, handleAuthError } from "@/lib/api";
 import { connectMailUrl, PROVIDERS, readable, useMailReturn } from "@/lib/mail";
 import { saveDraftPrompt } from "@/lib/draft";
+import { useAppChrome, type AppChrome } from "@/lib/useAppChrome";
 import { useRecordDrip, type Data } from "@/lib/useRecordDrip";
 import { useReducedMotion } from "@/lib/useReducedMotion";
 import { useWorkspace } from "@/lib/useWorkspace";
@@ -126,6 +129,10 @@ export function WorkspaceDetail({ id }: { id: string }) {
 
   // The app (or its loading state) takes the whole page: start with the sidebar closed.
   useFullBleed(ws ? !building && !failed && exit !== "fill" : !error);
+  // Once the app is in front (the build card fading out or gone), the browser around it
+  // takes its colours (§8.4c).
+  const [chrome, setChrome] = useState<AppChrome | null>(null);
+  useAppChrome(ws && !building && !failed && exit !== "fill" ? chrome : null);
 
   const onAppError = useCallback((m: string | null) => setAppError(m), []);
 
@@ -401,12 +408,14 @@ export function WorkspaceDetail({ id }: { id: string }) {
         >
           {app && shell && drip.data ? (
             <LiveFrame
+              workspaceId={ws.id}
               app={app}
               shellHead={shell.head}
               data={drip.data}
               changed={drip.changed}
               palette={ws.palette}
               onError={onAppError}
+              onChrome={setChrome}
             />
           ) : (
             <div

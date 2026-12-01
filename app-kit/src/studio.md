@@ -53,7 +53,8 @@ listed at the end of this file.
 - `records(data, "type")`: the records of one type as an array, each with its `id`.
   A missing type gives `[]`.
 - `types(data)`: the record type names present.
-- `openEmail(record)`: opens the record's latest source email in Gmail (in a new tab).
+- `openEmail(record)`: opens the record's latest source email in a new tab, in the inbox the
+  workspace reads (Gmail or Outlook). Never build a mail link yourself.
 - `demux.openLink(url)`: asks the user, then opens an https link in a new tab.
 
 Fields come from email: any of them can be missing, null or of an unexpected type.

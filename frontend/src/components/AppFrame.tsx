@@ -15,15 +15,20 @@
  *   The iframe's own load event also can't be missed, unlike a message sent before
  *   this page started listening. Rendering is idempotent (checked by appcheck).
  * - Every message is checked with `event.source === iframe.contentWindow`.
- * - openSource accepts only Gmail-like hex ids; openLink only https URLs, after a
- *   confirm dialog owned by this (parent) page.
+ * - `demux:chrome` carries the app's top and bottom colours (`#rrggbb` only) for the page
+ *   around it (theme.md §8.4c, `useAppChrome`).
+ * - openSource opens the backend's email route in a new tab, which redirects to that
+ *   email in the inbox the workspace reads (Gmail or Outlook); it accepts only thread ids
+ *   shaped like Gmail's (hex) or Outlook's (base64). openLink accepts only https URLs,
+ *   after a confirm dialog owned by this (parent) page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
-
-const THREAD_ID = /^[0-9a-f]{8,32}$/;
+import { api, THREAD_ID } from "@/lib/api";
+import { readChrome, type AppChrome } from "@/lib/useAppChrome";
 
 export function AppFrame({
+  workspaceId,
   shellHead,
   html,
   appVersion,
@@ -32,7 +37,10 @@ export function AppFrame({
   changed,
   onError,
   onRendered,
+  onChrome,
 }: {
+  /** For "Open email" (`demux.openSource`). */
+  workspaceId: string;
   shellHead: string;
   html: string;
   appVersion: number;
@@ -43,6 +51,8 @@ export function AppFrame({
   onError: (message: string | null) => void;
   /** The app rendered its data (used to swap frames without a blank, §7.10). */
   onRendered?: () => void;
+  /** The app's edge colours changed (theme.md §8.4c). */
+  onChrome?: (chrome: AppChrome) => void;
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   // The frame's document has loaded; `readyFor` remembers which one.
@@ -69,9 +79,11 @@ export function AppFrame({
     );
   }, [data, changed]);
   const rendered = useRef(onRendered);
+  const chromeRef = useRef(onChrome);
   useEffect(() => {
     rendered.current = onRendered;
-  }, [onRendered]);
+    chromeRef.current = onChrome;
+  }, [onRendered, onChrome]);
 
   const docKey = `${appVersion}:${srcDoc.length}`;
   const ready = readyFor === docKey;
@@ -94,18 +106,19 @@ export function AppFrame({
       if (msg.type === "demux:rendered") {
         onError(null);
         rendered.current?.();
-      }
-      else if (msg.type === "demux:error")
+      } else if (msg.type === "demux:error")
         onError(String(msg.message ?? "Unknown error").slice(0, 500));
-      else if (msg.type === "demux:openSource") {
+      else if (msg.type === "demux:chrome") {
+        const chrome = readChrome(msg);
+        if (chrome) chromeRef.current?.(chrome);
+      } else if (msg.type === "demux:openSource") {
         const id = String(msg.threadId ?? "");
-        if (THREAD_ID.test(id)) {
+        if (THREAD_ID.test(id))
           window.open(
-            `https://mail.google.com/mail/u/0/#all/${id}`,
+            api.emailUrl(workspaceId, id),
             "_blank",
             "noopener,noreferrer",
           );
-        }
       } else if (msg.type === "demux:openLink") {
         const url = String(msg.url ?? "");
         try {
@@ -117,7 +130,7 @@ export function AppFrame({
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [onError]);
+  }, [onError, workspaceId]);
 
   function onLoad() {
     if (ready) {
