@@ -208,6 +208,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open Email
+         * @description Redirects to a record's source email in the inbox the workspace reads (Gmail or
+         *     Outlook). An inbox that can't be read sends the user back to the workspace, whose
+         *     banner asks them to reconnect it.
+         */
+        get: operations["open_email_api_v1_workspaces__workspace_id__email_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/guide": {
         parameters: {
             query?: never;
@@ -2206,6 +2228,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DataDoc"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_email_api_v1_workspaces__workspace_id__email_get: {
+        parameters: {
+            query: {
+                thread: string;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

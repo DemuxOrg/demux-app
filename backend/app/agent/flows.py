@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from app.agent import prompts
-from app.agent.appcheck import check_app
+from app.agent.appcheck import check_app, hard_problems
 from app.agent.context import RunContext
 from app.agent.default_app import DEFAULT_APP
 from app.agent.designer import Designer, designer_from_settings
@@ -324,7 +324,12 @@ async def build(ctx: RunContext, cfg: FlowConfig) -> str:
     if ctx.state.data and ctx.state.app_html and ctx.state.app_html != DEFAULT_APP:
         problems = await check_app(ctx.state.app_html, ctx.state.data)
         if problems:
-            await _event(ctx, "app", "Adjusting the interface to your data")
+            label = (
+                "Adjusting the interface to your data"
+                if hard_problems(problems)
+                else "Fitting the interface to phones"
+            )
+            await _event(ctx, "app", label)
             await build_app(ctx, cfg, problems=problems)
 
     ctx.state.last_synced_at = ctx.now
@@ -355,7 +360,8 @@ async def collect_look(ctx: RunContext) -> None:
 
 async def build_app(ctx: RunContext, cfg: FlowConfig, problems: list[str] | None = None) -> None:
     """The interface designer designs the app (or, with `problems`, fixes the current one
-    against the real data). If it cannot, the build still ends with the default app."""
+    against the real data). If it cannot, the build still ends with the default app, unless
+    the current app only had soft problems (it scrolls sideways on a phone): then it stays."""
     child = ctx.child("app")
     assert cfg.designer is not None
     if not problems:
@@ -367,7 +373,8 @@ async def build_app(ctx: RunContext, cfg: FlowConfig, problems: list[str] | None
         left = ["the interface designer is unavailable"]
     if left:
         logger.warning("interface not designed run=%s problems=%s", ctx.run_id, len(left))
-    if not child.app_written and (problems or not ctx.state.app_html):
+    broken = bool(hard_problems(problems or []))
+    if not child.app_written and (broken or not ctx.state.app_html):
         ctx.state.app_html = DEFAULT_APP
         await ctx.persister.save_app(ctx.state)
         await _event(ctx, "app", "Used a simple list view (ask in chat to change it)")

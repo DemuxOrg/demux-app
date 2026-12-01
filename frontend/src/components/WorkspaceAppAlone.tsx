@@ -4,7 +4,9 @@
  * One workspace's app in the whole window, nothing around it (theme.md §8.4b). Same
  * loading and refresh as the workspace page (`useWorkspace`). The tab is titled with
  * the workspace name. Anything that needs Demux (a build in progress, a failed build,
- * fixing a display error) links back to the workspace page.
+ * fixing a display error) links back to the workspace page. On a phone the browser's bars
+ * and the page behind the app take the app's colours (§8.4c, `useAppChrome`), and Add to
+ * Home Screen installs this workspace as its own app (`useInstallLinks`).
  */
 import { useCallback, useEffect, useState } from "react";
 import { AppFrame } from "@/components/AppFrame";
@@ -12,8 +14,10 @@ import { LogoMark } from "@/components/brand/Logo";
 import { ButtonLink } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
 import { FloatingBanners } from "@/components/WorkspaceDetail";
+import { useAppChrome, type AppChrome } from "@/lib/useAppChrome";
 import { useWorkspace } from "@/lib/useWorkspace";
 import { useCanonicalWorkspaceUrl } from "@/lib/useCanonicalWorkspaceUrl";
+import { useInstallLinks } from "@/lib/useInstallLinks";
 import { workspacePath } from "@/lib/workspaceUrl";
 
 export function WorkspaceAppAlone({ id }: { id: string }) {
@@ -22,6 +26,16 @@ export function WorkspaceAppAlone({ id }: { id: string }) {
   const onAppError = useCallback((m: string | null) => setAppError(m), []);
   const href = ws ? workspacePath(ws) : `/workspaces/${id}`;
   useCanonicalWorkspaceUrl(ws, "/app");
+  // The app shows unless a notice does (building, failed): only then its colours apply.
+  const ready =
+    !!ws &&
+    ws.status !== "building" &&
+    ws.active_run?.kind !== "build" &&
+    ws.status !== "failed";
+  const [chrome, setChrome] = useState<AppChrome | null>(null);
+  useAppChrome(ready ? chrome : null);
+  // Added to the home screen, this page is an app of its own (§8.4c).
+  useInstallLinks(ws, chrome?.top ?? null);
 
   const name = ws?.name;
   useEffect(() => {
@@ -51,12 +65,14 @@ export function WorkspaceAppAlone({ id }: { id: string }) {
       <section aria-label={ws.name} className="absolute inset-0">
         {app?.html && shell && data ? (
           <AppFrame
+            workspaceId={ws.id}
             shellHead={shell.head}
             html={app.html}
             appVersion={app.version}
             palette={ws.palette}
             data={data.data}
             onError={onAppError}
+            onChrome={setChrome}
           />
         ) : (
           <div

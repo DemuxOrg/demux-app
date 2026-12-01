@@ -158,10 +158,105 @@ BRIDGE_JS = """
     openSource: function(threadId){ send({type:'demux:openSource', threadId: String(threadId)}); },
     openLink: function(url){ send({type:'demux:openLink', url: String(url)}); }
   });
+  // The app's colours at the top and bottom of the window, for the page around it
+  // (frontend/theme.md §8.4c): sent as #rrggbb after each render and resize, only when
+  // they change. Each edge is the backgrounds under a point 2px in from the left edge,
+  // composited over white (the iframe's own background); a gradient counts by its first
+  // (top) or last (bottom) colour. Colours go through a 1px canvas, which reads any CSS
+  // colour (Tailwind's are oklch).
+  var probe = null, lastChrome = '', ownCanvas = false, chromeTimer = 0;
+  var COLOUR = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\([^()]*\\)|#[0-9a-fA-F]{3,8}\\b/g;
+  function rgba(c){
+    if (!c || c === 'transparent') return null;
+    try {
+      if (!probe) {
+        var cv = document.createElement('canvas');
+        cv.width = cv.height = 1;
+        probe = cv.getContext('2d', {willReadFrequently: true});
+      }
+      if (!probe) return null;
+      probe.clearRect(0, 0, 1, 1);
+      probe.fillStyle = 'rgba(0,0,0,0)';
+      probe.fillStyle = c;
+      probe.fillRect(0, 0, 1, 1);
+      var d = probe.getImageData(0, 0, 1, 1).data;
+      return d[3] ? [d[0], d[1], d[2], d[3] / 255] : null;
+    } catch (e) { return null; }
+  }
+  function over(fg, bg){
+    var a = fg[3], b = bg[3] * (1 - a), out = a + b;
+    if (!out) return bg;
+    return [(fg[0] * a + bg[0] * b) / out, (fg[1] * a + bg[1] * b) / out,
+            (fg[2] * a + bg[2] * b) / out, out];
+  }
+  function layer(el, edge){
+    var cs = getComputedStyle(el);
+    var c = rgba(cs.backgroundColor);
+    var img = cs.backgroundImage || '';
+    if (img.indexOf('gradient(') >= 0) {
+      var stops = img.match(COLOUR);
+      var g = stops && stops.length ? rgba(stops[edge === 'top' ? 0 : stops.length - 1]) : null;
+      if (g) c = c ? over(g, c) : g;
+    }
+    return c;
+  }
+  function composite(chain, edge){
+    var c = [255, 255, 255, 1];
+    for (var i = chain.length - 1; i >= 0; i--) {
+      var l = layer(chain[i], edge);
+      if (l) c = over(l, c);
+    }
+    return c;
+  }
+  function hex(c){
+    var s = '#';
+    for (var i = 0; i < 3; i++) s += ('0' + Math.round(c[i]).toString(16)).slice(-2);
+    return s;
+  }
+  function edge(y, which){
+    var chain = [];
+    for (var n = document.elementFromPoint(2, y); n && n.nodeType === 1; n = n.parentElement)
+      chain.push(n);
+    if (!chain.length) chain.push(document.documentElement);
+    return hex(composite(chain, which));
+  }
+  function reportChrome(){
+    var root = document.documentElement, body = document.body;
+    var h = window.innerHeight;
+    if (!body || !h) return;
+    if (ownCanvas) { root.style.backgroundColor = ''; ownCanvas = false; }
+    var top = edge(1, 'top'), bottom = edge(Math.max(1, h - 2), 'bottom');
+    // An app that leaves the page transparent: paint the iframe's canvas with the app's
+    // own outermost background, so an overscroll bounce shows it rather than white.
+    var clear = !rgba(getComputedStyle(root).backgroundColor) &&
+      !rgba(getComputedStyle(body).backgroundColor);
+    if (clear) {
+      var mount = document.getElementById('demux-root') || body;
+      var page = [mount.firstElementChild, mount, body, root].filter(Boolean);
+      var colour = hex(composite(page, 'top'));
+      if (colour !== '#ffffff') { root.style.backgroundColor = colour; ownCanvas = true; }
+    }
+    if (top + bottom === lastChrome) return;
+    lastChrome = top + bottom;
+    send({type:'demux:chrome', top: top, bottom: bottom});
+  }
+  function scheduleChrome(delay){
+    clearTimeout(chromeTimer);
+    chromeTimer = setTimeout(function(){
+      try { reportChrome(); } catch (e) {}
+    }, delay);
+  }
+  window.addEventListener('resize', function(){ scheduleChrome(200); });
   function draw(data){
     var fn = (typeof render === 'function') ? render : null;
     if (!fn) { send({type:'demux:error', message:'render(data) is not defined'}); return; }
-    try { fn(data); send({type:'demux:rendered'}); }
+    try {
+      fn(data);
+      send({type:'demux:rendered'});
+      // Once Tailwind has styled the new markup, then again for late fonts and styles.
+      scheduleChrome(120);
+      setTimeout(function(){ try { reportChrome(); } catch (e) {} }, 1000);
+    }
     catch (e) {
       console.error(e);
       send({type:'demux:error', message: String((e && e.message) || e)});

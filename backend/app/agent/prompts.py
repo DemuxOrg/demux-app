@@ -206,12 +206,36 @@ geometry used consistently, and quiet motion (transitions, a short entrance).
 - Numbers are a design element: big, tabular (`tabular-nums`), well formatted.
 - Colour carries meaning consistently (status, urgency, category) and text stays \
 readable (WCAG AA contrast).
-- It must work from 390px wide (a phone) to a wide desktop without sideways scrolling.
 - The app fills the whole window, edge to edge: it is the page, with no frame around \
 it. Demux floats a 44px round button over each top corner (12px from the edges; the \
 right one grows into a pill about 200px wide while the workspace updates): keep your \
 own buttons and text out of the top 64px of both corners, e.g. pad your header on \
-both sides.
+both sides. On a phone the browser's bars take the colours at the top and bottom of \
+your app, so give it a deliberate background there.
+
+Phones (people open their workspace on an iPhone or an Android phone, in Safari, Chrome \
+or Firefox, as often as on a computer):
+- It must work from 360px wide to a wide desktop with no sideways scrolling: the app \
+is checked at 360px and sent back if the page scrolls sideways. Long values (emails, \
+links, ids) wrap or truncate (`min-w-0`, `break-words`, `truncate`); wide content (a \
+table, a board, a chart) scrolls inside its own `overflow-x-auto` container, never the \
+page.
+- Design the phone layout on purpose, not as a squeezed desktop: one column; headline \
+numbers two to a row; views behind a bottom tab bar or a segmented control, never a \
+side navigation; tables become stacked cards below `sm`; a record's detail opens as a \
+full-screen sheet with a clear close button at its top; filters fit in one row or open \
+in a sheet. When something is fixed to the bottom (a tab bar), pad the content so \
+nothing hides under it.
+- Touch: every tap target at least 44px tall; nothing that only works on hover \
+(actions are visible, or one tap away); `active:` states for feedback.
+- Text fields, selects and search boxes are `text-base` (16px) or larger: on smaller \
+ones iOS zooms the whole page in.
+- Heights with `min-h-dvh` / `h-dvh`, never `h-screen` or `100vh` (they slide under the \
+phone browser's bars).
+- Charts readable at 360px: full width, few ticks, short labels.
+- When the <request>, the <clarifications>, the <look> or the <change> mention mobile, a \
+phone, iPhone, Android or using it on the go, the phone is the main device: design for \
+it first, then widen it for desktop with `sm:`, `md:` and `lg:`.
 
 Data rules:
 - The data may be empty or partial now (emails are still being read) and grows later. \

@@ -7,8 +7,13 @@
    the data twice, then once more with `{}` on a fresh page. Fails on console errors,
    uncaught exceptions, an empty page, a non-idempotent render, or (when there is data)
    a page showing none of the string values of the first 5 records.
+3. Phone check (frontend/theme.md §10.3): the page with the data is resized to a 360px
+   phone and rendered again; a page that then scrolls sideways is a problem, naming the
+   elements that stick out.
 
-Returns a list of problems; empty means the app passes.
+Returns a list of problems; empty means the app passes. A phone problem is *soft*
+(`hard_problems` leaves it out): the designer is asked to fix it, but it never makes a
+working app fall back to the default one.
 """
 
 import asyncio
@@ -18,6 +23,14 @@ from typing import Any
 from app.agent.shell import app_runtime, build_srcdoc
 
 MAX_APP_CHARS = 150_000
+PHONE = {"width": 360, "height": 780}
+PHONE_PROBLEM = "on a 360px-wide phone"
+
+
+def hard_problems(problems: list[str]) -> list[str]:
+    """The problems that make an app unusable: all but the phone layout ones."""
+    return [p for p in problems if not p.startswith(PHONE_PROBLEM)]
+
 
 _ALLOWED_URLS = (
     "http://www.w3.org/2000/svg",
@@ -229,7 +242,39 @@ async (data) => {
 """
 
 
-async def _run_page(browser: Any, html: str, data: dict[str, Any], twice: bool) -> dict[str, Any]:
+# Wider than the window: the elements that stick out past its right edge, outermost first
+# (one whose parent already sticks out is that parent's doing), skipping anything inside
+# a container that clips or scrolls on its own.
+_OVERFLOW_JS = """
+() => {
+  const root = document.documentElement;
+  const vw = root.clientWidth;
+  const width = Math.max(root.scrollWidth, document.body ? document.body.scrollWidth : 0);
+  if (width <= vw + 1) return null;
+  const out = [];
+  for (const el of document.body.querySelectorAll('*')) {
+    const r = el.getBoundingClientRect();
+    if (!r.width || r.right <= vw + 1) continue;
+    const p = el.parentElement;
+    if (p && p !== document.body && p.getBoundingClientRect().right > vw + 1) continue;
+    let contained = false;
+    for (let a = p; a && a !== document.body; a = a.parentElement) {
+      if (getComputedStyle(a).overflowX !== 'visible') { contained = true; break; }
+    }
+    if (contained) continue;
+    const cls = (el.getAttribute('class') || '').trim().split(/\\s+/).slice(0, 6).join(' ');
+    out.push('<' + el.tagName.toLowerCase() + (cls ? ' class="' + cls + '"' : '') + '> ('
+      + Math.round(r.width) + 'px wide, ends at ' + Math.round(r.right) + 'px)');
+    if (out.length >= 3) break;
+  }
+  return { width: width, culprits: out };
+}
+"""
+
+
+async def _run_page(
+    browser: Any, html: str, data: dict[str, Any], twice: bool, phone: bool = False
+) -> dict[str, Any]:
     context = await browser.new_context(java_script_enabled=True)
     requests: list[str] = []
 
@@ -252,13 +297,39 @@ async def _run_page(browser: Any, html: str, data: dict[str, Any], twice: bool) 
         await page.evaluate(_COLLECT_JS)
         text1 = await page.evaluate(_POST_JS, data)
         text2 = await page.evaluate(_POST_JS, data) if twice else text1
+        overflow = None
+        if phone:
+            # Rendered again at phone size, so code that reads the width sees it.
+            await page.set_viewport_size(PHONE)
+            await page.evaluate(_POST_JS, data)
+            overflow = await page.evaluate(_OVERFLOW_JS)
         bridge = await page.evaluate("() => window.__demux")
     finally:
         await context.close()
     for msg in bridge:
         if msg.get("type") == "demux:error":
             errors.append(f"render error: {str(msg.get('message'))[:200]}")
-    return {"errors": errors, "text1": text1 or "", "text2": text2 or "", "requests": requests}
+    return {
+        "errors": errors,
+        "text1": text1 or "",
+        "text2": text2 or "",
+        "requests": requests,
+        "overflow": overflow,
+    }
+
+
+def phone_problem(overflow: dict[str, Any] | None) -> str | None:
+    """The phone check's problem for the designer, from `_OVERFLOW_JS`'s answer."""
+    if not overflow:
+        return None
+    culprits = [str(c)[:160] for c in overflow.get("culprits") or []]
+    where = f" It comes from: {'; '.join(culprits)}." if culprits else ""
+    return (
+        f"{PHONE_PROBLEM} the page is {overflow.get('width')}px wide and scrolls sideways."
+        f"{where} Make it fit: one column on phones, let long values wrap or truncate "
+        "(min-w-0, break-words, truncate), and put wide content (tables, boards, charts) "
+        "in its own overflow-x-auto container"
+    )
 
 
 async def smoke_problems(html: str, data: dict[str, Any]) -> list[str]:
@@ -268,7 +339,7 @@ async def smoke_problems(html: str, data: dict[str, Any]) -> list[str]:
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         try:
-            main = await _run_page(browser, html, data, twice=True)
+            main = await _run_page(browser, html, data, twice=True, phone=True)
             empty = await _run_page(browser, html, {}, twice=False)
         finally:
             await browser.close()
@@ -300,6 +371,8 @@ async def smoke_problems(html: str, data: dict[str, Any]) -> list[str]:
             problems.append(
                 "the page shows none of the values of the first records; render the records"
             )
+    if phone := phone_problem(main["overflow"]):
+        problems.append(phone)
     return problems
 
 

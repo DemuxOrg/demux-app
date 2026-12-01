@@ -4,9 +4,8 @@
  * `from` → `to` pills for changed fields (or one sentence), then a link to the email.
  */
 import { ArrowRight, Mail, Undo2 } from "lucide-react";
-import type { ChangeRead, RunRead } from "@/lib/api";
+import { api, THREAD_ID, type ChangeRead, type RunRead } from "@/lib/api";
 
-const THREAD_ID = /^[0-9a-f]{8,32}$/;
 const RUN_KIND: Record<string, string> = {
   build: "Build",
   sync: "Sync",
@@ -68,7 +67,13 @@ function title(after: ChangeRead["after"], before: ChangeRead["before"]) {
   return key ? fmt(rec[key]) : null;
 }
 
-function ChangeItem({ c }: { c: ChangeRead }) {
+function ChangeItem({
+  c,
+  workspaceId,
+}: {
+  c: ChangeRead;
+  workspaceId: string;
+}) {
   if (c.record_type === "_workspace") {
     return (
       <p className="flex items-center gap-2 text-[13px] text-ink-2">
@@ -124,7 +129,7 @@ function ChangeItem({ c }: { c: ChangeRead }) {
       {sources.map((t) => (
         <a
           key={t}
-          href={`https://mail.google.com/mail/u/0/#all/${t}`}
+          href={api.emailUrl(workspaceId, t)}
           target="_blank"
           rel="noopener noreferrer"
           className="flex w-fit items-center gap-1.5 rounded text-[13px] text-ink-2 hover:text-violet-ink hover:underline"
@@ -146,9 +151,12 @@ function when(iso: string): string {
 }
 
 export function ActivityFeed({
+  workspaceId,
   changes,
   runs,
 }: {
+  /** "Open the email" opens it in the inbox the workspace reads (Gmail or Outlook). */
+  workspaceId: string;
   changes: ChangeRead[];
   runs: RunRead[];
 }) {
@@ -182,7 +190,7 @@ export function ActivityFeed({
               {g.items.length > 1 ? ` · ${g.items.length} changes` : ""}
             </p>
             {g.items.slice(0, 25).map((c) => (
-              <ChangeItem key={c.id} c={c} />
+              <ChangeItem key={c.id} c={c} workspaceId={workspaceId} />
             ))}
             {g.items.length > 25 && (
               <p className="text-[13px] text-ink-3">

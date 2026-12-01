@@ -5,6 +5,7 @@ import re
 import pytest
 
 from app.agent import flows
+from app.agent.appcheck import PHONE_PROBLEM
 from app.agent.context import MemoryPersister, RunContext, WorkspaceState
 from app.agent.default_app import DEFAULT_APP
 from app.agent.loop import PhaseFailed
@@ -175,6 +176,22 @@ async def test_app_is_fixed_against_the_real_data_after_reading():
     second = llm.calls_for("app")[1][-1]["content"]
     assert "<current_app>" in second and "fails these checks" in second
     assert "Adjusting the interface to your data" in [e["label"] for e in p.events]
+
+
+async def test_a_phone_problem_never_swaps_a_working_app_for_the_default(monkeypatch):
+    ctx, _, p = make()
+
+    async def too_wide(html, data):
+        return [f"{PHONE_PROBLEM} the page is 600px wide and scrolls sideways."]
+
+    # Fine when designed; too wide with the real data, and the designer can't fix it.
+    monkeypatch.setattr(flows, "check_app", too_wide)
+    llm = build_llm(app=[GOOD_STUDIO_ANSWER, *["no code"] * 3])
+    await flows.build(ctx, cfg(llm))
+    assert ctx.state.app_html == GOOD_STUDIO_APP
+    labels = [e["label"] for e in p.events]
+    assert "Fitting the interface to phones" in labels
+    assert not any("simple list view" in label for label in labels)
 
 
 async def test_designer_fixes_a_rejected_app():
