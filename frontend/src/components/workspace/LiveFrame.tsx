@@ -10,10 +10,13 @@
  * - Each frame keeps its own copy of the shell and app it was made with, so nothing
  *   reloads an iframe except a new app. The same frame stays from build to ready: during
  *   the build it boots hidden under the build card (`BuildCard`).
+ * - `onChrome` gets the edge colours of the frame in front (theme.md §8.4c); a frame that
+ *   is still loading behind it reports them ahead, so the swap changes them at once.
  */
 import { useCallback, useEffect, useState } from "react";
 import { AppFrame } from "@/components/AppFrame";
 import type { AppDoc } from "@/lib/api";
+import type { AppChrome } from "@/lib/useAppChrome";
 
 type Doc = { key: string; head: string; html: string; version: number };
 const SWAP_MS = 300;
@@ -25,6 +28,7 @@ export function LiveFrame({
   changed,
   palette,
   onError,
+  onChrome,
 }: {
   app: AppDoc | null;
   shellHead: string | null;
@@ -32,9 +36,15 @@ export function LiveFrame({
   changed: string[];
   palette: string;
   onError: (message: string | null) => void;
+  onChrome?: (chrome: AppChrome | null) => void;
 }) {
   const [frames, setFrames] = useState<Doc[]>([]);
   const [front, setFront] = useState<string | null>(null);
+  const [chromes, setChromes] = useState<Record<string, AppChrome>>({});
+  const frontChrome = front ? (chromes[front] ?? null) : null;
+  useEffect(() => {
+    onChrome?.(frontChrome);
+  }, [frontChrome, onChrome]);
 
   // A new app (or the first): add a frame for it. The first one shows at once.
   const key =
@@ -66,6 +76,21 @@ export function LiveFrame({
     [],
   );
   const quiet = useCallback(() => undefined, []);
+  const noteChrome = useCallback(
+    (k: string, c: AppChrome) =>
+      setChromes((all) => {
+        const cur = all[k];
+        if (cur && cur.top === c.top && cur.bottom === c.bottom) return all;
+        // Only the frames still on the page keep theirs.
+        const kept = Object.fromEntries(
+          Object.entries(all).filter(([key]) =>
+            frames.some((f) => f.key === key),
+          ),
+        );
+        return { ...kept, [k]: c };
+      }),
+    [frames],
+  );
 
   return (
     <div className="relative h-full w-full">
@@ -88,6 +113,7 @@ export function LiveFrame({
               changed={changed}
               onError={shown ? onError : quiet}
               onRendered={f.key === newest ? () => promote(f.key) : undefined}
+              onChrome={(c) => noteChrome(f.key, c)}
             />
           </div>
         );

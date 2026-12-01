@@ -15,11 +15,14 @@
  *   The iframe's own load event also can't be missed, unlike a message sent before
  *   this page started listening. Rendering is idempotent (checked by appcheck).
  * - Every message is checked with `event.source === iframe.contentWindow`.
+ * - `demux:chrome` carries the app's top and bottom colours (`#rrggbb` only) for the page
+ *   around it (theme.md §8.4c, `useAppChrome`).
  * - openSource accepts only Gmail-like hex ids; openLink only https URLs, after a
  *   confirm dialog owned by this (parent) page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { readChrome, type AppChrome } from "@/lib/useAppChrome";
 
 const THREAD_ID = /^[0-9a-f]{8,32}$/;
 
@@ -32,6 +35,7 @@ export function AppFrame({
   changed,
   onError,
   onRendered,
+  onChrome,
 }: {
   shellHead: string;
   html: string;
@@ -43,6 +47,8 @@ export function AppFrame({
   onError: (message: string | null) => void;
   /** The app rendered its data (used to swap frames without a blank, §7.10). */
   onRendered?: () => void;
+  /** The app's edge colours changed (theme.md §8.4c). */
+  onChrome?: (chrome: AppChrome) => void;
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   // The frame's document has loaded; `readyFor` remembers which one.
@@ -69,9 +75,11 @@ export function AppFrame({
     );
   }, [data, changed]);
   const rendered = useRef(onRendered);
+  const chromeRef = useRef(onChrome);
   useEffect(() => {
     rendered.current = onRendered;
-  }, [onRendered]);
+    chromeRef.current = onChrome;
+  }, [onRendered, onChrome]);
 
   const docKey = `${appVersion}:${srcDoc.length}`;
   const ready = readyFor === docKey;
@@ -94,10 +102,12 @@ export function AppFrame({
       if (msg.type === "demux:rendered") {
         onError(null);
         rendered.current?.();
-      }
-      else if (msg.type === "demux:error")
+      } else if (msg.type === "demux:error")
         onError(String(msg.message ?? "Unknown error").slice(0, 500));
-      else if (msg.type === "demux:openSource") {
+      else if (msg.type === "demux:chrome") {
+        const chrome = readChrome(msg);
+        if (chrome) chromeRef.current?.(chrome);
+      } else if (msg.type === "demux:openSource") {
         const id = String(msg.threadId ?? "");
         if (THREAD_ID.test(id)) {
           window.open(

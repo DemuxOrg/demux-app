@@ -5,7 +5,9 @@ import json
 
 import pytest
 
+from app.agent import designer as designer_module
 from app.agent import flows
+from app.agent.appcheck import PHONE_PROBLEM
 from app.agent.context import MemoryPersister, RunContext, WorkspaceState
 from app.agent.designer import Designer, designer_from_settings, extract_app
 from app.agent.llm import CallOptions, LLMError, LLMReply, MeteredLLM
@@ -127,6 +129,38 @@ async def test_design_gives_up_after_max_attempts_and_keeps_the_app():
     llm = Answers(*["no code"] * 2)
     problems = await Designer(llm=llm, model="ui", max_attempts=2).design(ctx)
     assert problems and ctx.state.app_html == "<p>old</p>" and not ctx.app_written
+
+
+async def test_design_keeps_an_app_whose_only_problem_is_the_phone_layout(monkeypatch):
+    ctx, _ = _ctx(app_html="<p>old</p>")
+    soft = f"{PHONE_PROBLEM} the page is 600px wide and scrolls sideways."
+
+    async def too_wide(html, data):
+        return [soft]
+
+    monkeypatch.setattr(designer_module, "check_app", too_wide)
+    llm = Answers(GOOD_STUDIO_ANSWER, GOOD_STUDIO_ANSWER)
+    assert await Designer(llm=llm, model="ui", max_attempts=2).design(ctx) == []
+    # Asked to fix it first; saved anyway once the attempts ran out.
+    assert soft in llm.calls[1]["messages"][-1]["content"]
+    assert ctx.state.app_html == studio_app(GOOD_STUDIO_JSX) and ctx.app_written
+
+
+async def test_design_with_hard_problems_left_saves_nothing(monkeypatch):
+    ctx, _ = _ctx(app_html="<p>old</p>")
+
+    async def broken(html, data):
+        return ["render error: boom", f"{PHONE_PROBLEM} the page scrolls sideways."]
+
+    monkeypatch.setattr(designer_module, "check_app", broken)
+    llm = Answers(GOOD_STUDIO_ANSWER, GOOD_STUDIO_ANSWER)
+    assert await Designer(llm=llm, model="ui", max_attempts=2).design(ctx)
+    assert ctx.state.app_html == "<p>old</p>" and not ctx.app_written
+
+
+def test_interface_prompt_has_the_phone_rules():
+    for rule in ("360px", "bottom tab bar", "44px", "text-base", "h-dvh", "phone is the main"):
+        assert rule in INTERFACE, rule
 
 
 def test_designer_from_settings_uses_the_ui_model(monkeypatch):

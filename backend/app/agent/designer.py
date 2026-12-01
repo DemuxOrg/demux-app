@@ -7,8 +7,10 @@ the guide, a data sample); an edit hands it the current app and what to change.
 
 One plain chat, no tools, so any model can do it: the answer is one ```jsx block. The app
 is checked (appcheck) and the problems go back to the model until it passes or
-`max_attempts` is reached. Every call is metered (MeteredLLM, in the caller's phase) and
-added to the run's usage, like any other call.
+`max_attempts` is reached. An app whose only problems are soft (it scrolls sideways on a
+phone) is still saved when the attempts run out: better than no app. Every call is
+metered (MeteredLLM, in the caller's phase) and added to the run's usage, like any other
+call.
 """
 
 import logging
@@ -18,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.agent import prompts
-from app.agent.appcheck import check_app
+from app.agent.appcheck import check_app, hard_problems
 from app.agent.context import RunContext
 from app.agent.llm import CallOptions, ChatModel, cost_usd, usage_phase
 from app.agent.shell import studio_app
@@ -99,6 +101,7 @@ class Designer:
             {"role": "user", "content": brief},
         ]
         problems: list[str] = []
+        usable: str | None = None  # the last app with only soft problems
         for attempt in range(1, self.max_attempts + 1):
             with usage_phase(ctx.phase):
                 reply = await self.llm.chat(self.model, messages, [], options=self.options)
@@ -137,11 +140,10 @@ class Designer:
                 html = studio_app(code)
                 problems = await check_app(html, ctx.state.data)
                 if not problems:
-                    ctx.state.app_html = html
-                    ctx.app_written = True
-                    await ctx.persister.save_app(ctx.state)
-                    await _event(ctx, "Interface ready")
+                    await self._save(ctx, html)
                     return []
+                if not hard_problems(problems):
+                    usable = html
             if attempt < self.max_attempts:
                 await _event(ctx, "Interface check failed, fixing")
                 messages.append({"role": "assistant", "content": reply.content or ""})
@@ -154,7 +156,17 @@ class Designer:
                         "```jsx block.",
                     }
                 )
+        if usable is not None:
+            logger.info("designer run=%s saved with soft problems only", ctx.run_id)
+            await self._save(ctx, usable)
+            return []
         return problems
+
+    async def _save(self, ctx: RunContext, html: str) -> None:
+        ctx.state.app_html = html
+        ctx.app_written = True
+        await ctx.persister.save_app(ctx.state)
+        await _event(ctx, "Interface ready")
 
 
 async def _event(ctx: RunContext, label: str) -> None:

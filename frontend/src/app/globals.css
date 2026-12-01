@@ -597,3 +597,25 @@
     animation: none !important;
   }
 }
+
+/*
+ * A workspace's app on screen (§8.4c, `useAppChrome`): the page behind it takes the app's
+ * top and bottom colours instead of the sky, so the strips the browser shows around the
+ * app (under the status bar and the toolbars, the overscroll bounce) match it. Unlayered,
+ * so it wins over the `bg-sky` and `bg-grain` utilities on <body>.
+ */
+html[data-app-chrome] {
+  background-color: var(--dmx-app-bottom);
+}
+html[data-app-chrome] body {
+  background: linear-gradient(
+    to bottom,
+    var(--dmx-app-top) 50%,
+    var(--dmx-app-bottom) 50%
+  );
+  background-color: var(--dmx-app-top);
+}
+html[data-app-chrome] body::before,
+html[data-app-chrome] .dmx-sky {
+  display: none;
+}
