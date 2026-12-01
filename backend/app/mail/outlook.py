@@ -14,6 +14,8 @@ A Gmail thread is an Outlook *conversation* (`conversationId`).
   plain-text bodies (`Prefer: outlook.body-content-type="text"`, HTML stripped as a
   fallback); attachment names only.
 - `count_received`: message ids per day (admin usage stats); no message is read.
+- `web_link`: Outlook on the web's own link to a message (Graph `webLink`), for "Open
+  email" (app/services/email_links.py); nothing else of the message is read.
 
 Like Gmail's default search, drafts and the Junk Email and Deleted Items folders are
 left out. Message ids are immutable ids (`Prefer: IdType="ImmutableId"`), so moving a
@@ -344,6 +346,27 @@ class OutlookMailbox:
                 )
             )
         return Thread(thread_id=thread_id, messages=messages)
+
+    async def web_link(self, message_id: str | None, conversation_id: str) -> str | None:
+        """Outlook on the web's link to `message_id`, else (gone from the mailbox) to the
+        conversation's newest message; None when neither is there."""
+        if message_id:
+            try:
+                body = await self._get(
+                    f"/messages/{quote(message_id, safe='')}", {"$select": "webLink"}
+                )
+                link = body.get("webLink")
+                if isinstance(link, str) and link.startswith("https://"):
+                    return link
+            except ReconnectRequired:
+                raise
+            except MailboxError:
+                pass  # deleted, or an id Graph no longer knows: try the conversation
+        for m in reversed(await self._conversation(conversation_id, "webLink")):
+            link = m.get("webLink")
+            if isinstance(link, str) and link.startswith("https://"):
+                return link
+        return None
 
     async def _attachment_names(self, message_id: str) -> list[str]:
         try:

@@ -22,6 +22,7 @@ type Doc = { key: string; head: string; html: string; version: number };
 const SWAP_MS = 300;
 
 export function LiveFrame({
+  workspaceId,
   app,
   shellHead,
   data,
@@ -30,6 +31,7 @@ export function LiveFrame({
   onError,
   onChrome,
 }: {
+  workspaceId: string;
   app: AppDoc | null;
   shellHead: string | null;
   data: unknown;
@@ -105,6 +107,7 @@ export function LiveFrame({
             }`}
           >
             <AppFrame
+              workspaceId={workspaceId}
               shellHead={f.head}
               html={f.html}
               appVersion={f.version}

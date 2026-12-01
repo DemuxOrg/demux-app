@@ -65,6 +65,7 @@ export function WorkspaceAppAlone({ id }: { id: string }) {
       <section aria-label={ws.name} className="absolute inset-0">
         {app?.html && shell && data ? (
           <AppFrame
+            workspaceId={ws.id}
             shellHead={shell.head}
             html={app.html}
             appVersion={app.version}

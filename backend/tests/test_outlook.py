@@ -225,3 +225,51 @@ async def test_count_received_leaves_out_sent_drafts_and_junk():
     assert flt == (
         "receivedDateTime ge 2026-11-01T00:00:00Z and receivedDateTime lt 2026-11-30T00:00:00Z"
     )
+
+
+# ------------------------------------------------------------------ web links
+
+LINK = "https://outlook.office365.com/owa/?ItemID={}&exvsurl=1&viewmodel=ReadMessageItem"
+
+
+def links_graph(seen: list, *, message_found=True):
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        path, q = request.url.path, request.url.params
+        if path.startswith("/v1.0/me/mailFolders/"):
+            return httpx.Response(200, json={"id": FOLDERS[path.rsplit("/", 1)[-1]]})
+        if path.startswith("/v1.0/me/messages/"):
+            assert q["$select"] == "webLink"
+            if not message_found:
+                return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+            return httpx.Response(200, json={"id": "x", "webLink": LINK.format("m1")})
+        assert path == "/v1.0/me/messages" and q["$filter"] == "conversationId eq 'C1'"
+        assert "webLink" in q["$select"]
+        return httpx.Response(
+            200,
+            json={
+                "value": [
+                    {**m("m4", "C1", "2026-11-19T10:00:00Z"), "webLink": LINK.format("m4")},
+                    {**m("m1", "C1", "2026-11-16T10:00:00Z"), "webLink": LINK.format("m1")},
+                    {**m("m6", "C1", "2026-11-21T10:00:00Z", folder="F-JUNK"), "webLink": "x"},
+                ]
+            },
+        )
+
+    return handle
+
+
+async def test_web_link_asks_graph_for_the_message_link_only():
+    seen: list = []
+    box = OutlookMailbox(Tokens(), transport=httpx.MockTransport(links_graph(seen)))
+    assert await box.web_link("AAMk/x+y=", "C1") == LINK.format("m1")
+    assert len(seen) == 1
+    assert seen[0].url.raw_path.startswith(b"/v1.0/me/messages/AAMk%2Fx%2By%3D?")
+
+
+async def test_web_link_falls_back_to_the_conversations_newest_visible_message():
+    seen: list = []
+    box = OutlookMailbox(
+        Tokens(), transport=httpx.MockTransport(links_graph(seen, message_found=False))
+    )
+    assert await box.web_link("gone", "C1") == LINK.format("m4")

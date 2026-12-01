@@ -408,6 +408,7 @@ export function WorkspaceDetail({ id }: { id: string }) {
         >
           {app && shell && drip.data ? (
             <LiveFrame
+              workspaceId={ws.id}
               app={app}
               shellHead={shell.head}
               data={drip.data}

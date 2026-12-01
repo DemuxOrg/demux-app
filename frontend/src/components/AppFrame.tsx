@@ -17,16 +17,18 @@
  * - Every message is checked with `event.source === iframe.contentWindow`.
  * - `demux:chrome` carries the app's top and bottom colours (`#rrggbb` only) for the page
  *   around it (theme.md §8.4c, `useAppChrome`).
- * - openSource accepts only Gmail-like hex ids; openLink only https URLs, after a
- *   confirm dialog owned by this (parent) page.
+ * - openSource opens the backend's email route in a new tab, which redirects to that
+ *   email in the inbox the workspace reads (Gmail or Outlook); it accepts only thread ids
+ *   shaped like Gmail's (hex) or Outlook's (base64). openLink accepts only https URLs,
+ *   after a confirm dialog owned by this (parent) page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { api, THREAD_ID } from "@/lib/api";
 import { readChrome, type AppChrome } from "@/lib/useAppChrome";
 
-const THREAD_ID = /^[0-9a-f]{8,32}$/;
-
 export function AppFrame({
+  workspaceId,
   shellHead,
   html,
   appVersion,
@@ -37,6 +39,8 @@ export function AppFrame({
   onRendered,
   onChrome,
 }: {
+  /** For "Open email" (`demux.openSource`). */
+  workspaceId: string;
   shellHead: string;
   html: string;
   appVersion: number;
@@ -109,13 +113,12 @@ export function AppFrame({
         if (chrome) chromeRef.current?.(chrome);
       } else if (msg.type === "demux:openSource") {
         const id = String(msg.threadId ?? "");
-        if (THREAD_ID.test(id)) {
+        if (THREAD_ID.test(id))
           window.open(
-            `https://mail.google.com/mail/u/0/#all/${id}`,
+            api.emailUrl(workspaceId, id),
             "_blank",
             "noopener,noreferrer",
           );
-        }
       } else if (msg.type === "demux:openLink") {
         const url = String(msg.url ?? "");
         try {
@@ -127,7 +130,7 @@ export function AppFrame({
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [onError]);
+  }, [onError, workspaceId]);
 
   function onLoad() {
     if (ready) {

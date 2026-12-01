@@ -97,6 +97,9 @@ const post = <T>(path: string, body?: unknown) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
+/** A thread id "Open email" accepts: Gmail's (hex) or an Outlook conversation's (base64). */
+export const THREAD_ID = /^[A-Za-z0-9+/=_-]{8,512}$/;
+
 export const api = {
   health: () => request<{ status: string; db: string }>("/health"),
   me: () => request<Me>("/me"),
@@ -118,6 +121,10 @@ export const api = {
       mail_provider: mailProvider ?? null,
     }),
   getWorkspace: (id: string) => request<WorkspaceDetail>(`/workspaces/${id}`),
+  /** Opened in a new tab (not fetched): the backend redirects to that email in the
+   *  inbox the workspace reads, Gmail or Outlook. */
+  emailUrl: (workspaceId: string, threadId: string) =>
+    `${API_URL}/api/v1/workspaces/${encodeURIComponent(workspaceId)}/email?thread=${encodeURIComponent(threadId)}`,
   renameWorkspace: (id: string, name: string) =>
     request<WorkspaceSummary>(`/workspaces/${id}`, {
       method: "PATCH",
