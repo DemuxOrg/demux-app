@@ -2,8 +2,12 @@
 
 - Claims queued runs from Postgres (`FOR UPDATE SKIP LOCKED`), at most one run per
   workspace at a time, up to WORKER_CONCURRENCY runs in parallel.
+- Watches every inbox a `ready` workspace reads for new mail (every MAIL_WATCH_SECONDS,
+  one small request per inbox, `app/services/mail_watch.py`) and queues a sync the moment
+  mail arrives; the claim loop wakes at once to run it.
 - Every SYNC_INTERVAL_MIN, enqueues a sync for each `ready` workspace with no active run
-  (skipping workspaces whose mailbox is disconnected or must be reconnected).
+  (skipping workspaces whose mailbox is disconnected or must be reconnected): the safety
+  net for mail the watch missed.
 - Each run reads the inbox its workspace reads, the user's Gmail or Outlook
   (app/services/connections.py).
 - About once an hour, counts each user's received messages per finished day (message ids
@@ -35,7 +39,7 @@ from app.mail.base import Mailbox, MailboxError, ReconnectRequired
 from app.models.connection import MailConnection
 from app.models.run import Run, RunKind, RunStatus
 from app.models.workspace import Workspace, WorkspaceStatus
-from app.services import connections, demo, evals, mailbox_stats, runs
+from app.services import connections, demo, evals, mail_watch, mailbox_stats, runs
 from app.services.connections import ConnectionRef
 
 logger = logging.getLogger("app.worker")
@@ -214,6 +218,8 @@ class Worker:
         self.tasks: set[asyncio.Task] = set()
         self.running: dict[uuid.UUID, asyncio.Task] = {}  # run id → its task
         self.stopping = asyncio.Event()
+        self.wake = asyncio.Event()  # set by the mail watch when it queues a sync
+        self.watcher: asyncio.Task | None = None
         self.last_schedule = 0.0
         self.last_mail_count = -3600.0
         self.counting: asyncio.Task | None = None
@@ -233,6 +239,39 @@ class Worker:
                 logger.exception("mailbox count failed")
 
         self.counting = asyncio.create_task(run())
+
+    async def watch_mail(self, watch: "mail_watch.MailWatch | None" = None) -> None:
+        """The new-mail watch, in the background so a slow inbox never delays claiming
+        runs. Wakes the claim loop when it queues a sync."""
+        watch = watch or mail_watch.MailWatch()
+        loop = asyncio.get_running_loop()
+        try:
+            while not self.stopping.is_set():
+                started = loop.time()
+                try:
+                    if await watch.tick():
+                        self.wake.set()
+                except Exception:  # noqa: BLE001
+                    logger.exception("mail watch tick failed")
+                pause = max(0.5, settings.MAIL_WATCH_SECONDS - (loop.time() - started))
+                try:
+                    await asyncio.wait_for(self.stopping.wait(), timeout=pause)
+                except TimeoutError:
+                    pass
+        finally:
+            await watch.aclose()
+
+    async def nap(self, seconds: float) -> None:
+        """Wait `seconds` for the next tick, less when stopping or when the mail watch
+        queued a sync (so it is claimed at once)."""
+        waits = [asyncio.create_task(self.stopping.wait()), asyncio.create_task(self.wake.wait())]
+        try:
+            await asyncio.wait(waits, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for w in waits:
+                w.cancel()
+            await asyncio.gather(*waits, return_exceptions=True)
+        self.wake.clear()
 
     async def schedule_syncs(self) -> None:
         async with SessionLocal() as s:
@@ -297,10 +336,13 @@ class Worker:
         if n:
             logger.info("marked %s interrupted runs as failed", n)
         logger.info(
-            "worker started: concurrency=%s sync_interval=%smin",
+            "worker started: concurrency=%s sync_interval=%smin mail_watch=%ss",
             settings.WORKER_CONCURRENCY,
             settings.SYNC_INTERVAL_MIN,
+            settings.MAIL_WATCH_SECONDS,
         )
+        if settings.MAIL_WATCH_SECONDS > 0:
+            self.watcher = asyncio.create_task(self.watch_mail())
         loop = asyncio.get_running_loop()
         while not self.stopping.is_set():
             try:
@@ -325,10 +367,9 @@ class Worker:
                 await self.stop_deleted_runs()
             except Exception:  # noqa: BLE001
                 logger.exception("worker tick failed")
-            try:
-                await asyncio.wait_for(self.stopping.wait(), timeout=2)
-            except TimeoutError:
-                pass
+            await self.nap(2)
+        if self.watcher is not None:
+            await asyncio.gather(self.watcher, return_exceptions=True)
         if self.eval_task is not None and not self.eval_task.done():
             self.eval_task.cancel()  # stops the eval process; marked failed on restart
             await asyncio.gather(self.eval_task, return_exceptions=True)

@@ -80,7 +80,15 @@ class Settings(BaseSettings):
     MAX_USD_PER_DAY: float = 15.0
 
     # --- Agent / flows ---
-    SYNC_INTERVAL_MIN: int = 10
+    SYNC_INTERVAL_MIN: int = 10  # the safety net: new mail is noticed by the watch below
+    # New-mail watch (worker, app/services/mail_watch.py): every this many seconds each
+    # inbox a ready workspace reads is asked "anything new?" (one small request, no email
+    # read), and new mail queues a sync at once. 0 turns it off.
+    MAIL_WATCH_SECONDS: int = 5
+    # One more sync this long after the last new mail, for an email the provider's search
+    # hadn't indexed yet when the first sync searched.
+    MAIL_WATCH_RECHECK_SECONDS: int = 45
+    MAIL_WATCH_CONCURRENCY: int = 20  # inboxes checked at once
     LOOKBACK_DAYS: int = 90
     BUILD_MAX_THREADS: int = 80
     # How long a build waits for the user's setup answers (questions, layouts), seconds.

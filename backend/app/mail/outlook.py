@@ -16,6 +16,9 @@ A Gmail thread is an Outlook *conversation* (`conversationId`).
 - `count_received`: message ids per day (admin usage stats); no message is read.
 - `web_link`: Outlook on the web's own link to a message (Graph `webLink`), for "Open
   email" (app/services/email_links.py); nothing else of the message is read.
+- `new_mail`: the new-mail watch (app/services/mail_watch.py): the newest messages by
+  `receivedDateTime` since a cursor (ids, dates, folder ids only). The cursor keeps the
+  ids already seen at its second, so the same message never counts twice.
 
 Like Gmail's default search, drafts and the Junk Email and Deleted Items folders are
 left out. Message ids are immutable ids (`Prefer: IdType="ImmutableId"`), so moving a
@@ -35,7 +38,14 @@ from urllib.parse import quote
 
 import httpx
 
-from app.mail.base import MailboxError, Message, ReconnectRequired, Thread, ThreadSummary
+from app.mail.base import (
+    MailboxError,
+    Message,
+    NotFound,
+    ReconnectRequired,
+    Thread,
+    ThreadSummary,
+)
 from app.mail.clean import html_to_text
 from app.mail.kql import search_param, to_kql
 
@@ -50,6 +60,7 @@ MAX_RETRY_AFTER_S = 30
 # every message on it was sent more than this before the window starts.
 SENT_SLACK = timedelta(days=1)
 HIDDEN_FOLDERS = ("junkemail", "deleteditems", "drafts")
+WATCH_PAGE = 25  # messages per new-mail check; more than this is new mail anyway
 NOT_RECEIVED_FOLDERS = (*HIDDEN_FOLDERS, "sentitems")
 
 
@@ -89,15 +100,20 @@ class OutlookMailbox:
         *,
         concurrency: int = 4,
         transport: httpx.AsyncBaseTransport | None = None,
+        client: httpx.AsyncClient | None = None,
     ):
+        """`client`: a shared HTTP client (the mail watch keeps one for every inbox); it
+        stays open when this mailbox is closed."""
         self._tokens = tokens
         self._sem = asyncio.Semaphore(concurrency)
-        self._client = httpx.AsyncClient(timeout=30, transport=transport)
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(timeout=30, transport=transport)
         self._folders: dict[str, str] | None = None
         self._folders_lock = asyncio.Lock()
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._owns_client:
+            await self._client.aclose()
 
     # ------------------------------------------------------------------ HTTP
 
@@ -140,7 +156,7 @@ class OutlookMailbox:
             if resp.status_code == 403:
                 raise ReconnectRequired("outlook access denied (Mail.Read missing?)")
             if resp.status_code == 404:
-                raise MailboxError("not found")
+                raise NotFound("not found")
             if resp.status_code >= 400:
                 # e.g. a search Graph cannot parse: the caller reports it to the agent
                 # instead of failing the whole run.
@@ -273,6 +289,43 @@ class OutlookMailbox:
             url, params = body.get("@odata.nextLink"), None
         return min(count, cap)
 
+    async def new_mail(self, cursor: str | None) -> tuple[bool, str]:
+        """Whether mail arrived since `cursor`, and the next cursor.
+
+        The cursor is the newest `receivedDateTime` seen and the ids received at that
+        second. Drafts, Junk Email and Deleted Items don't count; sent mail does (a reply
+        can update a record). None starts from the newest message now."""
+        since, seen = _parse_cursor(cursor)
+        params: dict[str, Any] = {
+            "$select": "id,receivedDateTime,parentFolderId,isDraft",
+            "$orderby": "receivedDateTime desc",
+            "$top": WATCH_PAGE if since else 1,
+        }
+        if since:
+            params["$filter"] = f"receivedDateTime ge {_odata_time(since)}"
+        page = (await self._get("/messages", params)).get("value", [])
+        # To the second, like the cursor and the $filter.
+        dated = [
+            (d.replace(microsecond=0), m) for m in page if (d := _dt(m.get("receivedDateTime")))
+        ]
+        if not dated:
+            return False, cursor if since and cursor else _cursor(datetime.now(UTC), [])
+        newest = max(d for d, _ in dated)
+        at_newest = [str(m.get("id")) for d, m in dated if d == newest and m.get("id")]
+        if newest == since:
+            at_newest = sorted(set(at_newest) | seen)
+        nxt = _cursor(newest, at_newest)
+        if since is None:
+            return False, nxt
+        hidden = await self._hidden()
+        new = any(
+            m.get("id") not in seen
+            and not m.get("isDraft")
+            and m.get("parentFolderId") not in hidden
+            for _, m in dated
+        )
+        return new, nxt
+
     # ------------------------------------------------------------------ conversations
 
     async def _conversation(self, conversation_id: str, select: str) -> list[dict[str, Any]]:
@@ -381,6 +434,21 @@ class OutlookMailbox:
 
 async def _none() -> list[str]:
     return []
+
+
+def _cursor(newest: datetime, ids: list[str]) -> str:
+    """A new-mail cursor: the second of the newest message, then the ids received in it."""
+    return " ".join([_odata_time(newest), *ids])
+
+
+def _parse_cursor(cursor: str | None) -> tuple[datetime | None, set[str]]:
+    if not cursor:
+        return None, set()
+    first, *ids = cursor.split(" ")
+    try:
+        return _dt(first), set(ids)
+    except ValueError:
+        return None, set()
 
 
 def _endpoint(url: str) -> str:

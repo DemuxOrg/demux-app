@@ -184,6 +184,17 @@ class WorkspaceDetail(BaseModel):
     mailbox: MailboxRead | None = None
 
 
+class WorkspacePulse(BaseModel):
+    """Polled every few seconds by an open workspace page: when any of these change, the
+    page reloads the workspace (and its data or app if their version moved)."""
+
+    status: WorkspaceStatus
+    data_version: int
+    app_version: int
+    last_synced_at: datetime | None
+    active_run_id: uuid.UUID | None
+
+
 class AppDoc(BaseModel):
     html: str | None
     version: int
