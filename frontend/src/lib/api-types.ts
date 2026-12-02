@@ -154,6 +154,27 @@ export interface paths {
         patch: operations["rename_workspace_api_v1_workspaces__workspace_id__patch"];
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/pulse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pulse
+         * @description A few scalars an open page polls every 3 s to notice a sync, new records or a new
+         *     app within seconds, without loading the workspace's data or app.
+         */
+        get: operations["get_pulse_api_v1_workspaces__workspace_id__pulse_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/setup": {
         parameters: {
             query?: never;
@@ -1755,6 +1776,22 @@ export interface components {
             mail_provider?: ("gmail" | "outlook") | null;
             mailbox?: components["schemas"]["MailboxRead"] | null;
         };
+        /**
+         * WorkspacePulse
+         * @description Polled every few seconds by an open workspace page: when any of these change, the
+         *     page reloads the workspace (and its data or app if their version moved).
+         */
+        WorkspacePulse: {
+            status: components["schemas"]["WorkspaceStatus"];
+            /** Data Version */
+            data_version: number;
+            /** App Version */
+            app_version: number;
+            /** Last Synced At */
+            last_synced_at: string | null;
+            /** Active Run Id */
+            active_run_id: string | null;
+        };
         /** WorkspaceRename */
         WorkspaceRename: {
             /** Name */
@@ -2130,6 +2167,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_pulse_api_v1_workspaces__workspace_id__pulse_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspacePulse"];
                 };
             };
             /** @description Validation Error */

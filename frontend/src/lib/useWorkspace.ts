@@ -5,9 +5,12 @@
  * app and the fixed iframe shell for the app's runtime. Used by the workspace page and
  * the app-alone page (theme.md §8.4, §8.4b).
  *
- * Polls GET /workspaces/{id} every 2 s while a run is active, every 20 s otherwise, and
- * at once when the page comes back into view (phones pause timers in the background);
- * refetches data / app only when their versions change. A version counts as loaded only
+ * Polls GET /workspaces/{id} every 2 s while a run is active. Otherwise it polls the
+ * workspace's pulse (a few scalars, GET /workspaces/{id}/pulse) every 3 s and reloads
+ * only when it moved: a sync the worker started for new mail shows within seconds
+ * (theme.md §7.11). A full reload still happens every 60 s, and at once when the page
+ * comes back into view (phones pause timers in the background). Refetches data / app
+ * only when their versions change. A version counts as loaded only
  * once its fetch succeeded, and a failed shell fetch is retried, so a dropped request
  * never leaves the page spinning. A poll that returns the same workspace keeps the old
  * object, so the page doesn't re-render every 2–20 s for nothing.
@@ -31,6 +34,10 @@ import {
   type WorkspaceDetail,
 } from "@/lib/api";
 
+const ACTIVE_MS = 2000; // full reloads while a run is active
+const PULSE_MS = 3000; // pulse checks otherwise
+const FULL_MS = 60000; // a full reload at least this often (a rename in another tab…)
+
 /** Same content (polls return fresh objects even when nothing changed). */
 export function same<T>(a: T | null, b: T): boolean {
   return a !== null && JSON.stringify(a) === JSON.stringify(b);
@@ -48,10 +55,15 @@ export function useWorkspace(id: string) {
   const [data, setData] = useState<DataDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seen = useRef({ data: -1, app: -1 });
+  const latest = useRef<WorkspaceDetail | null>(null);
+  const lastFull = useRef(0);
+  const checking = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
       const w = await api.getWorkspace(id);
+      latest.current = w;
+      lastFull.current = Date.now();
       // Polls mostly return what we have: keep the same object so nothing re-renders.
       startTransition(() => setWs((prev) => (same(prev, w) ? prev : w)));
       const jobs: Promise<unknown>[] = [];
@@ -87,6 +99,31 @@ export function useWorkspace(id: string) {
     }
   }, [id]);
 
+  /** Reloads only when the pulse moved (or the last full reload is old). Data and app
+   *  versions are compared with what loaded, so a failed fetch is retried. */
+  const check = useCallback(async () => {
+    if (checking.current) return;
+    checking.current = true;
+    try {
+      if (Date.now() - lastFull.current >= FULL_MS) return await refresh();
+      const p = await api.pulse(id);
+      const w = latest.current;
+      if (
+        !w ||
+        p.status !== w.status ||
+        p.last_synced_at !== w.last_synced_at ||
+        p.active_run_id !== (w.active_run?.id ?? null) ||
+        p.data_version !== seen.current.data ||
+        p.app_version !== seen.current.app
+      )
+        await refresh();
+    } catch {
+      await refresh(); // reports the error (or the sign-in redirect) itself
+    } finally {
+      checking.current = false;
+    }
+  }, [id, refresh]);
+
   // Every new app is a studio (v3) app: fetch its shell now, alongside the workspace,
   // instead of after the app arrives (a waterfall of three requests). Cached per page.
   useEffect(() => {
@@ -120,15 +157,15 @@ export function useWorkspace(id: string) {
     // A hidden tab doesn't poll; the visibility handler below catches up on return.
     const timer = setInterval(
       () => {
-        if (!document.hidden) void refresh();
+        if (!document.hidden) void (active ? refresh() : check());
       },
-      active ? 2000 : 20000,
+      active ? ACTIVE_MS : PULSE_MS,
     );
     return () => {
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [refresh, active]);
+  }, [refresh, check, active]);
 
   // Phones pause timers while the tab is in the background: catch up on return.
   useEffect(() => {

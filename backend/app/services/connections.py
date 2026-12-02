@@ -230,8 +230,9 @@ class ConnectionRef:
     provider: MailProvider
 
 
-def open_mailbox(ref: ConnectionRef | None, session_factory=None) -> Mailbox:
-    """The mailbox a connection reads; None is the dev sample mailbox."""
+def open_mailbox(ref: ConnectionRef | None, session_factory=None, client=None) -> Mailbox:
+    """The mailbox a connection reads; None is the dev sample mailbox. `client`: a shared
+    httpx client (the mail watch's), left open when the mailbox closes."""
     if ref is None:
         from app.mail.fake import FakeMailbox
 
@@ -246,7 +247,7 @@ def open_mailbox(ref: ConnectionRef | None, session_factory=None) -> Mailbox:
     if ref.provider is MailProvider.OUTLOOK:
         from app.mail.outlook import OutlookMailbox
 
-        return OutlookMailbox(tokens)
+        return OutlookMailbox(tokens, client=client)
     from app.mail.gmail import GmailMailbox
 
-    return GmailMailbox(tokens)
+    return GmailMailbox(tokens, client=client)

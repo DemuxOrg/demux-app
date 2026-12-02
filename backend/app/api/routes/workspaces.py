@@ -46,6 +46,7 @@ from app.schemas.workspace import (
     SetupUpdate,
     WorkspaceCreate,
     WorkspaceDetail,
+    WorkspacePulse,
     WorkspaceRename,
     WorkspaceSummary,
     mailbox_read,
@@ -202,6 +203,20 @@ async def get_workspace(workspace_id: WorkspaceId, session: SessionDep, user: Cu
         created_at=w.created_at,
         mail_provider=w.mail_provider.value if w.mail_provider else None,
         mailbox=mailbox_read(conn) if conn else None,
+    )
+
+
+@router.get("/{workspace_id}/pulse", response_model=WorkspacePulse)
+async def get_pulse(workspace_id: WorkspaceId, session: SessionDep, user: CurrentUser):
+    """A few scalars an open page polls every 3 s to notice a sync, new records or a new
+    app within seconds, without loading the workspace's data or app."""
+    p = await service.pulse(session, user.id, workspace_id)
+    return WorkspacePulse(
+        status=p.status,
+        data_version=p.data_version,
+        app_version=p.app_version,
+        last_synced_at=p.last_synced_at,
+        active_run_id=p.active_run_id,
     )
 
 

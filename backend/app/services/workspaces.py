@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.look import build_look_input
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.models.connection import MailProvider
-from app.models.run import ProcessedMessage, RunKind
+from app.models.run import ProcessedMessage, Run, RunKind
 from app.models.user import User
 from app.models.workspace import (
     Workspace,
@@ -193,6 +193,40 @@ async def get_workspace(
     if workspace is None:
         raise NotFoundError("Workspace not found.")
     return workspace
+
+
+@dataclass(frozen=True)
+class Pulse:
+    """What an open workspace page polls to notice a change (scalars only)."""
+
+    status: WorkspaceStatus
+    data_version: int
+    app_version: int
+    last_synced_at: datetime | None
+    active_run_id: uuid.UUID | None
+
+
+async def pulse(session: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID) -> Pulse:
+    """The workspace's versions and its active run, without loading its data or app."""
+    row = (
+        await session.execute(
+            select(
+                Workspace.status,
+                Workspace.data_version,
+                Workspace.app_version,
+                Workspace.last_synced_at,
+            ).where(Workspace.id == workspace_id, Workspace.user_id == user_id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError("Workspace not found.")
+    active = await session.scalar(
+        select(Run.id)
+        .where(Run.workspace_id == workspace_id, Run.status.in_(runs.ACTIVE))
+        .order_by(Run.created_at)
+        .limit(1)
+    )
+    return Pulse(*row, active_run_id=active)
 
 
 async def rename_workspace(

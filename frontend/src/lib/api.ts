@@ -17,6 +17,7 @@ export type NewWorkspaces = S["NewWorkspaces"];
 export type MeUpdate = S["MeUpdate"];
 export type WorkspaceSummary = S["WorkspaceSummary"];
 export type WorkspaceDetail = S["WorkspaceDetail"];
+export type WorkspacePulse = S["WorkspacePulse"];
 export type WorkspaceStatus = WorkspaceSummary["status"];
 export type RunRead = S["RunRead"];
 export type RunEvent = S["RunEvent"];
@@ -121,6 +122,8 @@ export const api = {
       mail_provider: mailProvider ?? null,
     }),
   getWorkspace: (id: string) => request<WorkspaceDetail>(`/workspaces/${id}`),
+  /** A few scalars an open page polls to notice a sync or new records (useWorkspace). */
+  pulse: (id: string) => request<WorkspacePulse>(`/workspaces/${id}/pulse`),
   /** Opened in a new tab (not fetched): the backend redirects to that email in the
    *  inbox the workspace reads, Gmail or Outlook. */
   emailUrl: (workspaceId: string, threadId: string) =>
