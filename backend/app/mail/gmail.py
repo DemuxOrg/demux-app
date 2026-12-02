@@ -6,6 +6,9 @@
   stripped text/html. Attachments: file names only.
 - `count_received`: `users.messages.list` ids only (admin usage stats); no message is
   fetched.
+- `new_mail`: the new-mail watch (app/services/mail_watch.py): `users.history.list` of
+  added messages since a history id, label ids only; drafts, spam, trash and chats don't
+  count. No message is fetched.
 
 Access tokens come from a provider with `get(force_refresh=False)`; on a 401 the token is
 refreshed once. Never logs content.
@@ -21,13 +24,22 @@ from typing import Any, Protocol
 
 import httpx
 
-from app.mail.base import MailboxError, Message, ReconnectRequired, Thread, ThreadSummary
+from app.mail.base import (
+    MailboxError,
+    Message,
+    NotFound,
+    ReconnectRequired,
+    Thread,
+    ThreadSummary,
+)
 from app.mail.clean import html_to_text
 
 logger = logging.getLogger(__name__)
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 SLOW_MS = 5000  # requests slower than this are logged (endpoint and time only)
+# Added messages with any of these labels are not new mail for the watch.
+NOT_NEW_LABELS = frozenset({"DRAFT", "SPAM", "TRASH", "CHAT"})
 
 
 class TokenProvider(Protocol):
@@ -86,13 +98,18 @@ class GmailMailbox:
         # Gmail allows ~25 threads.get per second per user; 429s are retried below.
         concurrency: int = 16,
         transport: httpx.AsyncBaseTransport | None = None,
+        client: httpx.AsyncClient | None = None,
     ):
+        """`client`: a shared HTTP client (the mail watch keeps one for every inbox); it
+        stays open when this mailbox is closed."""
         self._tokens = tokens
         self._sem = asyncio.Semaphore(concurrency)
-        self._client = httpx.AsyncClient(timeout=30, transport=transport)
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(timeout=30, transport=transport)
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._owns_client:
+            await self._client.aclose()
 
     async def _get(self, path: str, params: dict[str, Any] | list[tuple[str, Any]]) -> Any:
         async with self._sem:
@@ -121,7 +138,7 @@ class GmailMailbox:
                     raise ReconnectRequired("gmail rejected the token")
                 continue
             if resp.status_code == 404:
-                raise MailboxError("not found")
+                raise NotFound("not found")
             if resp.status_code in (429, 500, 502, 503, 504):
                 await asyncio.sleep(2 * (attempt + 1))
                 continue
@@ -204,6 +221,40 @@ class GmailMailbox:
             if not page_token:
                 break
         return min(count, cap)
+
+    async def new_mail(self, cursor: str | None) -> tuple[bool, str]:
+        """Whether mail arrived since `cursor` (a Gmail history id), and the next cursor.
+
+        One `history.list` of added messages (label ids only). A history id Gmail no
+        longer keeps (about a week) counts as new mail, from a fresh cursor."""
+        if cursor is None:
+            return False, await self._history_id()
+        try:
+            body = await self._get(
+                "/history",
+                {
+                    "startHistoryId": cursor,
+                    "historyTypes": "messageAdded",
+                    "maxResults": 100,
+                    "fields": "history(messagesAdded(message(labelIds))),historyId,nextPageToken",
+                },
+            )
+        except NotFound:
+            return True, await self._history_id()
+        added = [
+            set((a.get("message") or {}).get("labelIds") or [])
+            for h in body.get("history", [])
+            for a in h.get("messagesAdded", [])
+        ]
+        # More pages: plenty arrived. The response's historyId is the mailbox's current one.
+        new = bool(body.get("nextPageToken")) or any(
+            not labels & NOT_NEW_LABELS for labels in added
+        )
+        return new, str(body.get("historyId") or cursor)
+
+    async def _history_id(self) -> str:
+        body = await self._get("/profile", {"fields": "historyId"})
+        return str(body["historyId"])
 
     async def _summary(self, thread_id: str) -> ThreadSummary | None:
         params = [

@@ -190,6 +190,61 @@ async def workspaces_due_for_sync(session: AsyncSession, interval_min: int) -> l
     return [ws_id for ws_id, user_id in due if user_id in allowed]
 
 
+async def watched_inboxes(session: AsyncSession) -> dict[Any, list[uuid.UUID]]:
+    """The inboxes the new-mail watch checks, each (a `ConnectionRef`) with the ready
+    workspaces that read it: readable connections of users with access only, like the
+    scheduled syncs (app/services/mail_watch.py)."""
+    from app.models.connection import MailConnection
+    from app.models.workspace import WorkspaceStatus
+    from app.services import access
+    from app.services.connections import ConnectionRef
+
+    rows = (
+        await session.execute(
+            select(Workspace.id, Workspace.user_id, MailConnection.id, MailConnection.provider)
+            .join(
+                MailConnection,
+                (MailConnection.user_id == Workspace.user_id)
+                & (MailConnection.provider == Workspace.mail_provider),
+            )
+            .where(
+                Workspace.status == WorkspaceStatus.READY,
+                MailConnection.refresh_token_enc.is_not(None),
+                MailConnection.needs_reconnect.is_(False),
+            )
+            .order_by(Workspace.created_at)
+        )
+    ).all()
+    allowed = await access.users_with_access(session, {user_id for _, user_id, _, _ in rows})
+    out: dict[Any, list[uuid.UUID]] = {}
+    for ws_id, user_id, conn_id, provider in rows:
+        if user_id in allowed:
+            out.setdefault(ConnectionRef(conn_id, provider), []).append(ws_id)
+    return out
+
+
+async def enqueue_sync(session: AsyncSession, workspace_id: uuid.UUID) -> bool:
+    """Queue a sync for new mail. True when a sync is queued now (this one, or one already
+    waiting, which will read the new mail too) or the workspace is no longer ready (nothing
+    to do). False while another run is active: a running sync may have searched before
+    the mail arrived, so the caller asks again once it ends."""
+    from app.models.workspace import WorkspaceStatus
+
+    status = await session.scalar(
+        select(Workspace.status).where(Workspace.id == workspace_id).with_for_update()
+    )
+    if status != WorkspaceStatus.READY:
+        return True
+    current = await active_run(session, workspace_id)
+    if current is not None:
+        return current.kind == RunKind.SYNC and current.status == RunStatus.QUEUED
+    session.add(
+        Run(workspace_id=workspace_id, kind=RunKind.SYNC, status=RunStatus.QUEUED, input={})
+    )
+    await session.flush()
+    return True
+
+
 async def prune_empty_syncs(
     session: AsyncSession, workspace_id: uuid.UUID, keep: uuid.UUID
 ) -> None:

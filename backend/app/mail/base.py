@@ -47,8 +47,21 @@ class Mailbox(Protocol):
     async def get_thread(self, thread_id: str) -> Thread: ...
 
 
+class WatchableMailbox(Protocol):
+    """A mailbox the new-mail watch can ask "anything new?" (app/services/mail_watch.py)."""
+
+    async def new_mail(self, cursor: str | None) -> tuple[bool, str]:
+        """Whether mail arrived since `cursor`, and the cursor to pass next time. None
+        starts from now (never new mail). One small request; no email is read."""
+        ...
+
+
 class MailboxError(Exception):
     """A mailbox call failed for a reason the agent cannot fix."""
+
+
+class NotFound(MailboxError):
+    """The provider answered 404 (a thread, a message, or an expired history id)."""
 
 
 class ReconnectRequired(MailboxError):
