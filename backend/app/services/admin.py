@@ -1,9 +1,11 @@
 """Usage and cost statistics for /admin.
 
 Privacy (Google's Gmail user-data policy): these queries read ids, counts, tokens,
-costs, statuses, dates, and the text users typed (workspace prompts, edit-chat
-messages). They never select email content, subjects, senders, record values
-(`workspaces.data`), the guide, app HTML, or run summaries (written from emails).
+costs, statuses, dates, and the text users typed (workspace names and prompts,
+edit-chat messages), decrypted here (app/core/crypto.py). They never select email
+content, subjects, senders, record values (`workspaces.data`), the guide, app HTML, or
+run summaries (written from emails). Record counts come from `workspaces.record_count`,
+so record values are never decrypted in the admin process.
 
 Days are UTC. A range of N days ends today and includes it. Costs come from
 `llm_calls` (they survive deleted workspaces); activity counts come from `runs`.
@@ -15,7 +17,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Date, cast, distinct, func, select, text
+from sqlalchemy import Date, cast, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -452,30 +454,6 @@ def _edit_row(r: Run) -> EditRow | None:
     return EditRow(run_id=r.id, text=text, created_at=r.created_at, status=r.status.value)
 
 
-async def _record_counts(session: AsyncSession, ws_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
-    """Records per workspace (`data` is {type: {id: record}}), counted in SQL so record
-    values are never loaded into the admin process."""
-    if not ws_ids:
-        return {}
-    rows = await session.execute(
-        text(
-            """
-            SELECT w.id, count(r.key)
-            FROM workspaces w
-            CROSS JOIN LATERAL jsonb_each(
-                CASE WHEN jsonb_typeof(w.data) = 'object' THEN w.data ELSE '{}'::jsonb END) t
-            CROSS JOIN LATERAL jsonb_object_keys(
-                CASE WHEN jsonb_typeof(t.value) = 'object' THEN t.value ELSE '{}'::jsonb END
-            ) AS r(key)
-            WHERE w.id = ANY(:ids) AND left(t.key, 1) <> '_'
-            GROUP BY w.id
-            """
-        ),
-        {"ids": ws_ids},
-    )
-    return {ws_id: int(n) for ws_id, n in rows}
-
-
 async def _workspace_rows(
     session: AsyncSession, workspaces: list[Workspace], runs_limit: int
 ) -> list[WorkspaceRow]:
@@ -496,7 +474,6 @@ async def _workspace_rows(
         )
     }
     costs = await _costs(session, LLMCall.workspace_id, [LLMCall.workspace_id.in_(ids)])
-    records = await _record_counts(session, ids)
     rows = []
     for w in workspaces:
         runs = list(
@@ -518,7 +495,7 @@ async def _workspace_rows(
                 status=w.status.value,
                 created_at=w.created_at,
                 last_synced_at=w.last_synced_at,
-                record_count=records.get(w.id, 0),
+                record_count=w.record_count,
                 emails_processed=total,
                 emails_per_day=round(recent / 7, 1),
                 cost_7d=c7,
@@ -540,11 +517,12 @@ async def _load_workspaces(session: AsyncSession, *where: Any) -> list[Workspace
                 load_only(
                     Workspace.id,
                     Workspace.user_id,
-                    Workspace.name,
-                    Workspace.prompt,
+                    Workspace.name_enc,
+                    Workspace.prompt_enc,
                     Workspace.status,
                     Workspace.created_at,
                     Workspace.last_synced_at,
+                    Workspace.record_count,
                 )
             )
             .where(*where)

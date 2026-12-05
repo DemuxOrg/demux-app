@@ -20,8 +20,8 @@ from dataclasses import dataclass
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
-from app.auth.crypto import encrypt
 from app.auth.oauth import Identity, TokenSet
 from app.core.config import settings
 from app.core.errors import AppError, NotFoundError
@@ -124,18 +124,33 @@ async def get(session: AsyncSession, user_id: uuid.UUID, connection_id: uuid.UUI
     return conn
 
 
+async def find_by_address(session: AsyncSession, address: str) -> MailConnection | None:
+    """Dev tools only (agent CLI, mail smoke test): a readable connection by its inbox
+    address, newest first. Addresses are encrypted, so every readable connection is
+    decrypted and compared; never use this on a request path."""
+    conns = await session.scalars(
+        select(MailConnection)
+        .where(MailConnection.refresh_token_enc.is_not(None))
+        .order_by(MailConnection.needs_reconnect, MailConnection.updated_at.desc())
+    )
+    wanted = address.strip().lower()
+    return next((c for c in conns if c.email.lower() == wanted), None)
+
+
 async def workspace_names(
     session: AsyncSession, user_id: uuid.UUID
 ) -> dict[MailProvider, list[str]]:
     """The names of the user's workspaces reading each provider, oldest first."""
-    rows = await session.execute(
-        select(Workspace.mail_provider, Workspace.name)
+    rows = await session.scalars(
+        select(Workspace)
+        .options(load_only(Workspace.mail_provider, Workspace.name_enc))
         .where(Workspace.user_id == user_id, Workspace.mail_provider.is_not(None))
         .order_by(Workspace.created_at)
     )
     out: dict[MailProvider, list[str]] = {}
-    for provider, name in rows:
-        out.setdefault(provider, []).append(name)
+    for w in rows:
+        assert w.mail_provider is not None
+        out.setdefault(w.mail_provider, []).append(w.name)
     return out
 
 
@@ -165,9 +180,9 @@ async def _lock_user(session: AsyncSession, user_id: uuid.UUID) -> None:
 
 def _store_tokens(conn: MailConnection, identity: Identity, tokens: TokenSet) -> None:
     conn.email = identity.email
-    conn.access_token_enc = encrypt(tokens.access_token)
+    conn.access_token = tokens.access_token
     if tokens.refresh_token:
-        conn.refresh_token_enc = encrypt(tokens.refresh_token)
+        conn.refresh_token = tokens.refresh_token
     conn.token_expires_at = tokens.expires_at
     conn.needs_reconnect = False
 

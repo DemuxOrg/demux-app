@@ -10,20 +10,21 @@ Two kinds of question moments, shown one at a time:
 
 The build run's `input` JSON holds the setup, one key per fact. The worker writes the
 questions and their state through its persister; this service writes the user's
-answers, one per request, merged into what is there (`input || {...}` at the top level,
-`jsonb ||` inside `answers` and `answered_at`), so no writer overwrites another.
+answers, one per request, merged into what is there (top-level keys, and inside
+`answers` and `answered_at`). `input` is encrypted, so each writer changes it under the
+run's row lock (`runs.update_input`) and no writer overwrites another.
 """
 
-import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ValidationError
 from app.models.run import Run, RunKind, RunStatus
+from app.services.runs import update_input
 from app.services.workspaces import get_workspace
 
 
@@ -57,15 +58,6 @@ async def _active_build(session: AsyncSession, workspace_id: uuid.UUID) -> Run:
     return run
 
 
-_MERGE = text(
-    """UPDATE runs SET input = input
-         || jsonb_build_object(
-              'answers', COALESCE(input->'answers', '{}'::jsonb) || CAST(:answers AS jsonb),
-              'answered_at', COALESCE(input->'answered_at', '{}'::jsonb) || CAST(:at AS jsonb))
-       WHERE id = :id"""
-)
-
-
 async def update_setup(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -78,33 +70,28 @@ async def update_setup(
     ones already given) and/or the look. Each is accepted only while it is asked."""
     workspace = await get_workspace(session, user_id, workspace_id)
     run = await _active_build(session, workspace.id)
-    current = run.input or {}
     now = datetime.now(UTC).isoformat()
-    if look is not None:
-        if current.get("look_state") != "asking":
-            raise ConflictError("The look isn't being asked.")
-        await session.execute(
-            text("UPDATE runs SET input = input || CAST(:patch AS jsonb) WHERE id = :id"),
-            {
-                "patch": json.dumps({"look": look, "look_state": "answered", "look_at": now}),
-                "id": run.id,
-            },
-        )
-    if answers:
-        ids = {q.get("id") for q in current.get("questions") or []}
-        if current.get("questions_state") != "asking" or not ids:
-            raise ConflictError("There are no questions to answer.")
-        unknown = set(answers) - ids
-        if unknown:
-            raise ValidationError(f"Unknown question: {sorted(unknown)[0]}.")
-        await session.execute(
-            _MERGE,
-            {
-                "answers": json.dumps(answers),
-                "at": json.dumps(dict.fromkeys(answers, now)),
-                "id": run.id,
-            },
-        )
+
+    def apply(current: dict[str, Any]) -> None:
+        # Checked on the locked, current input: the worker may have moved on meanwhile.
+        if look is not None:
+            if current.get("look_state") != "asking":
+                raise ConflictError("The look isn't being asked.")
+            current.update({"look": look, "look_state": "answered", "look_at": now})
+        if answers:
+            ids = {q.get("id") for q in current.get("questions") or []}
+            if current.get("questions_state") != "asking" or not ids:
+                raise ConflictError("There are no questions to answer.")
+            unknown = set(answers) - ids
+            if unknown:
+                raise ValidationError(f"Unknown question: {sorted(unknown)[0]}.")
+            current["answers"] = {**(current.get("answers") or {}), **answers}
+            current["answered_at"] = {
+                **(current.get("answered_at") or {}),
+                **dict.fromkeys(answers, now),
+            }
+
+    await update_input(session, run.id, apply)
     await session.flush()
     await session.refresh(run)
     return run

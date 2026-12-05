@@ -1,5 +1,5 @@
 # Single entry point for dev commands. Run from the repo root.
-.PHONY: kit setup install env db up down restart reset users delete-user wipe logs ps docker-test \
+.PHONY: kit setup install env db up down restart reset users delete-user wipe logs ps docker-test reencrypt \
 	prod-up prod-down prod-logs \
 	migrate migration backend worker frontend gen-api eval-agent lint test
 
@@ -14,11 +14,11 @@ setup: install  ## install deps and create env files if missing
 	[ -f .env ] || cp .env.example .env
 	cd backend && uv run python scripts/ensure_keys.py ../.env
 	[ -f frontend/.env.local ] || cp frontend/.env.local.example frontend/.env.local
-	cd backend && uv run python scripts/ensure_keys.py ../frontend/.env.local BETTER_AUTH_SECRET INTERNAL_API_SECRET@../.env
+	cd backend && uv run python scripts/ensure_keys.py ../frontend/.env.local BETTER_AUTH_SECRET@../.env INTERNAL_API_SECRET@../.env
 
 # ---- Docker stack (only Docker + make needed) ----
 
-env:  ## create .env from .env.example if missing, then fill SECRET_KEY / TOKEN_ENCRYPTION_KEY / BETTER_AUTH_SECRET / INTERNAL_API_SECRET
+env:  ## create .env from .env.example if missing, then fill SECRET_KEY / DATA_ENCRYPTION_KEY / BETTER_AUTH_SECRET / INTERNAL_API_SECRET
 	@[ -f .env ] || (cp .env.example .env && echo "created .env from .env.example")
 	@docker compose build -q backend
 	@# The container only reads .env on stdin and prints the updated file, so it never needs
@@ -46,8 +46,8 @@ reset:  ## stop everything and delete the Postgres data volume
 # Accounts cascade: deleting a user deletes their sessions, password, workspaces and runs.
 PSQL = docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" "$$@"' psql
 
-users:  ## list dev accounts and the inboxes (Gmail / Outlook) their workspaces read
-	@echo "SELECT u.email, u.first_name, u.last_name, u.email_verified AS verified, coalesce(string_agg(c.provider || ':' || c.email || CASE WHEN c.workspace_id IS NULL THEN ' (next)' ELSE '' END, ', ' ORDER BY c.created_at), '-') AS inboxes, u.created_at::date AS created FROM users u LEFT JOIN mail_connections c ON c.user_id = u.id GROUP BY u.id ORDER BY u.created_at;" | $(PSQL)
+users:  ## list dev accounts and the inboxes (Gmail / Outlook) they connected (addresses are encrypted)
+	@echo "SELECT u.email, u.first_name, u.last_name, u.email_verified AS verified, coalesce(string_agg(c.provider::text, ', ' ORDER BY c.created_at), '-') AS inboxes, u.created_at::date AS created FROM users u LEFT JOIN mail_connections c ON c.user_id = u.id GROUP BY u.id ORDER BY u.created_at;" | $(PSQL)
 
 delete-user:  ## delete one dev account and all its data: make delete-user email=a@b.com
 	@[ -n "$(email)" ] || (echo 'usage: make delete-user email=a@b.com'; exit 1)
@@ -87,6 +87,9 @@ prod-logs:  ## follow logs of the production-like stack
 
 migrate:  ## apply migrations
 	cd backend && uv run alembic upgrade head
+
+reencrypt:  ## after rotating DATA_ENCRYPTION_KEY: re-encrypt every value with the new key (docs/DATA_SECURITY.md)
+	cd backend && uv run python -m app.core.reencrypt
 
 migration:  ## create a migration: make migration m="message"
 	cd backend && uv run alembic revision --autogenerate -m "$(m)"

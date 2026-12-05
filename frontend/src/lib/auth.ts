@@ -167,6 +167,9 @@ export const auth = betterAuth({
       otpLength: 6,
       expiresIn: OTP_MINUTES * 60,
       allowedAttempts: 5,
+      // Only a hash of each code is stored (auth_verifications), so a database read
+      // can't sign anyone in (docs/DATA_SECURITY.md). A new request sends a new code.
+      storeOTP: "hashed",
       sendVerificationOnSignUp: true,
       overrideDefaultEmailVerification: true,
       disableSignUp: true, // accounts are created only by email + password sign-up

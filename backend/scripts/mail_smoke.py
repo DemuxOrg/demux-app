@@ -15,21 +15,13 @@ import asyncio
 import sys
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
-
 from app.db.session import SessionLocal
-from app.models.connection import MailConnection
 from app.services import connections
 
 
 async def main(email: str, query: str) -> None:
     async with SessionLocal() as s:
-        conn = await s.scalar(
-            select(MailConnection)
-            .where(MailConnection.email == email, MailConnection.refresh_token_enc.is_not(None))
-            .order_by(MailConnection.needs_reconnect, MailConnection.updated_at.desc())
-            .limit(1)
-        )
+        conn = await connections.find_by_address(s, email)
     if conn is None:
         raise SystemExit(f"no connected inbox {email!r}: connect it at http://localhost:3000")
     print(f"{conn.provider.label} inbox")

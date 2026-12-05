@@ -2,17 +2,25 @@
 
 Login is handled by better-auth in the Next.js app. It sets an httpOnly cookie named
 `demux.session_token` (`__Secure-demux.session_token` over HTTPS) whose value is
-`<token>.<signature>`. Frontend and backend share one site (localhost, or subdomains of
-one domain with AUTH_COOKIE_DOMAIN set in the frontend), so the browser sends the
-cookie to this API too. We resolve it by looking the token up in `auth_sessions`: the
-token is 32 random characters, unguessable, and the row is deleted on sign-out.
+`<token>.<signature>` (URL-encoded), the signature being base64 HMAC-SHA-256 of the token
+with BETTER_AUTH_SECRET. Frontend and backend share one site (localhost, or subdomains
+of one domain with AUTH_COOKIE_DOMAIN set in the frontend), so the browser sends the
+cookie to this API too. We check the signature, then look the token up in
+`auth_sessions`: the token is 32 random characters, unguessable, and the row is deleted
+on sign-out. Checking the signature means a token read from the database (a leaked dump)
+is not enough to call the API: the attacker would also need BETTER_AUTH_SECRET.
 
 OAuth `state` for the Gmail connection is a signed, short-lived nonce that is also set in
 a cookie so the callback can check that the same browser started the flow.
 """
 
+import base64
+import hashlib
+import hmac
+import logging
 import secrets
 from datetime import UTC, datetime
+from urllib.parse import quote, unquote
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import select
@@ -28,13 +36,45 @@ STATE_COOKIE = "demux_oauth_state"
 STATE_MAX_AGE_S = 600
 
 
-def session_token_from_cookies(cookies: dict[str, str]) -> str | None:
-    for name in SESSION_COOKIES:
-        value = cookies.get(name)
-        if value:
-            # "<token>.<signature>": the token never contains a dot.
-            return value.split(".", 1)[0] or None
-    return None
+logger = logging.getLogger(__name__)
+
+
+def session_cookie(cookies: dict[str, str]) -> str | None:
+    """The raw session cookie, if the browser sent one."""
+    return next((cookies[name] for name in SESSION_COOKIES if cookies.get(name)), None)
+
+
+def _signature(token: str, secret: str) -> bytes:
+    return hmac.new(secret.encode(), token.encode(), hashlib.sha256).digest()
+
+
+def sign_session_token(token: str, secret: str | None = None) -> str:
+    """The cookie value better-auth would set for `token` (tests, scripts)."""
+    sig = base64.b64encode(_signature(token, secret or settings.BETTER_AUTH_SECRET)).decode()
+    return quote(f"{token}.{sig}", safe="")
+
+
+def verified_token(cookie: str) -> str | None:
+    """The session token in a better-auth cookie whose signature is valid, else None.
+
+    Without BETTER_AUTH_SECRET the signature can't be checked: refused in production
+    (the app doesn't start without it, see `require_production_secrets`), accepted with
+    a warning in dev and tests."""
+    value = unquote(cookie)
+    token, dot, sig = value.rpartition(".")
+    if not dot or not token:
+        return None
+    secret = settings.BETTER_AUTH_SECRET
+    if not secret:
+        if settings.ENV == Env.PROD:
+            return None
+        logger.warning("BETTER_AUTH_SECRET is not set: session cookie signature not checked")
+        return token
+    try:
+        given = base64.b64decode(sig, validate=True)
+    except ValueError:
+        return None
+    return token if hmac.compare_digest(given, _signature(token, secret)) else None
 
 
 async def user_for_session_token(session: AsyncSession, token: str) -> User | None:

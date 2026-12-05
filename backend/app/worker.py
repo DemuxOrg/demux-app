@@ -38,7 +38,7 @@ from app.db.session import SessionLocal
 from app.mail.base import Mailbox, MailboxError, ReconnectRequired
 from app.models.connection import MailConnection
 from app.models.run import Run, RunKind, RunStatus
-from app.models.workspace import Workspace, WorkspaceStatus
+from app.models.workspace import WORKSPACE_LAST_ERROR, Workspace, WorkspaceStatus
 from app.services import connections, demo, evals, mail_watch, mailbox_stats, runs
 from app.services.connections import ConnectionRef
 
@@ -165,13 +165,14 @@ async def execute_run(
             return
         run.status = status
         run.summary = summary
+        run.no_new_emails = summary == runs.NO_NEW_EMAILS
         run.error = error
         run.finished_at = datetime.now(UTC)
         values: dict = {}
         if ws_status is not None:
             values["status"] = ws_status
         if kind == RunKind.BUILD:
-            values["last_error"] = error
+            values["last_error_enc"] = WORKSPACE_LAST_ERROR.seal(error, ws_id)
         if values:
             await s.execute(update(Workspace).where(Workspace.id == ws_id).values(**values))
         if kind == RunKind.SYNC and summary == runs.NO_NEW_EMAILS:
@@ -380,6 +381,7 @@ class Worker:
 
 async def main() -> None:
     setup_logging(settings.ENV, settings.LOG_LEVEL)
+    settings.require_production_secrets(api=False)
     worker = Worker()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

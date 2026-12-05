@@ -22,7 +22,11 @@ os.environ.setdefault(
 )
 os.environ["ENV"] = "test"
 os.environ.setdefault("SECRET_KEY", "test-secret-key-not-for-production")
-os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "kPzK0H3cT0f3sX3r3l0mJQ0wqk0sYc5m2b3Zt1Vq3eE=")
+# Fixed test keys, whatever the local .env says.
+os.environ["DATA_ENCRYPTION_KEY"] = "dGVzdC1kYXRhLWtleS0zMi1ieXRlcy0tLS0tLS0tLS0="
+os.environ["DATA_ENCRYPTION_OLD_KEYS"] = ""
+os.environ["TOKEN_ENCRYPTION_KEY"] = "kPzK0H3cT0f3sX3r3l0mJQ0wqk0sYc5m2b3Zt1Vq3eE="
+os.environ["BETTER_AUTH_SECRET"] = "test-better-auth-secret"
 os.environ.setdefault("GOOGLE_CLIENT_ID", "test-client")
 os.environ.setdefault("GOOGLE_CLIENT_SECRET", "test-secret")
 # Outlook off unless a test turns it on, whatever the local .env says.
