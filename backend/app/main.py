@@ -18,6 +18,7 @@ from app.core.logging import RequestIdMiddleware, setup_logging
 
 def create_app() -> FastAPI:
     setup_logging(settings.ENV, settings.LOG_LEVEL)
+    settings.require_production_secrets()
 
     app = FastAPI(
         title="Demux API",

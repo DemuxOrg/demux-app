@@ -4,7 +4,8 @@
 reads the connection with its own short DB sessions (the worker holds no long-lived
 session), refreshes through the connection's provider (google.py or microsoft.py), and
 stores the new tokens; Microsoft returns a new refresh token every time, which replaces
-the old one. A rejected refresh marks the connection `needs_reconnect`.
+the old one. A rejected refresh marks the connection `needs_reconnect`. The tokens are
+encrypted with the user's key (`conn.access_token` / `conn.refresh_token` decrypt them).
 
 Workspaces reading the same inbox share its connection, so a refresh locks the row and
 first checks whether another run already refreshed it.
@@ -14,7 +15,6 @@ import uuid
 from datetime import UTC, datetime
 
 from app.auth import google, microsoft
-from app.auth.crypto import decrypt, encrypt
 from app.auth.oauth import TokenSet
 from app.mail.base import ReconnectRequired
 from app.models.connection import MailConnection, MailProvider
@@ -50,17 +50,17 @@ class ConnectionTokenProvider:
             if token:
                 return token
             assert conn is not None
-            if not conn.refresh_token_enc:
+            if not conn.refresh_token:
                 raise ReconnectRequired("no refresh token")
             try:
-                tokens = await refresh(conn.provider, decrypt(conn.refresh_token_enc))
+                tokens = await refresh(conn.provider, conn.refresh_token)
             except ReconnectRequired:
                 conn.needs_reconnect = True
                 await session.commit()
                 raise
-            conn.access_token_enc = encrypt(tokens.access_token)
+            conn.access_token = tokens.access_token
             if tokens.refresh_token:
-                conn.refresh_token_enc = encrypt(tokens.refresh_token)
+                conn.refresh_token = tokens.refresh_token
             conn.token_expires_at = tokens.expires_at
             await session.commit()
             self._cached = (tokens.access_token, tokens.expires_at)
@@ -74,7 +74,7 @@ class ConnectionTokenProvider:
             raise ReconnectRequired("reconnect required")
         if not conn.access_token_enc or not conn.token_expires_at or conn.token_expires_at <= now:
             return None
-        token = decrypt(conn.access_token_enc)
+        token = conn.access_token
         if force_refresh and (stale is None or token == stale):
             return None
         self._cached = (token, conn.token_expires_at)
