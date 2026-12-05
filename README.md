@@ -42,7 +42,7 @@ A stronger, slower model (for example `zai-org/GLM-5.3:deepinfra`) gives better 
 
 ### 3. Start (Docker, recommended)
 ```bash
-make up        # creates .env if missing, fills SECRET_KEY + TOKEN_ENCRYPTION_KEY, builds and starts everything
+make up        # creates .env if missing, fills SECRET_KEY + DATA_ENCRYPTION_KEY, builds and starts everything
 make logs      # follow all logs (make logs s=worker for one service)
 make down      # stop everything (the database is kept; make reset deletes it)
 ```
@@ -53,7 +53,7 @@ make down      # stop everything (the database is kept; make reset deletes it)
 
 **Native dev** (without Docker for the app):
 ```bash
-make setup     # deps, Chromium for app checks, .env, SECRET_KEY + TOKEN_ENCRYPTION_KEY
+make setup     # deps, Chromium for app checks, .env, SECRET_KEY + DATA_ENCRYPTION_KEY
 make db        # Postgres
 make migrate
 make backend   # terminal 1 — API on :8000

@@ -28,8 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException
 
-from app.auth.crypto import encrypt
-from app.auth.session import session_token_from_cookies, user_for_session_token
+from app.auth.session import session_cookie, user_for_session_token, verified_token
 from app.billing.stripe_api import StripeClient
 from app.core.config import Env, settings
 from app.core.errors import PaymentRequiredError, UnauthorizedError
@@ -44,9 +43,10 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
 
 async def get_current_user(request: Request, session: SessionDep) -> User:
-    token = session_token_from_cookies(request.cookies)
-    if token:
-        user = await user_for_session_token(session, token)
+    cookie = session_cookie(request.cookies)
+    if cookie:
+        token = verified_token(cookie)
+        user = await user_for_session_token(session, token) if token else None
         if user is not None:
             return user
         raise UnauthorizedError("Session expired. Sign in again.")
@@ -62,7 +62,7 @@ async def get_current_user(request: Request, session: SessionDep) -> User:
                     provider=MailProvider.GMAIL,
                     email=DEV_USER_EMAIL,
                     account_id="dev",
-                    refresh_token_enc=encrypt("test-refresh-token"),
+                    refresh_token="test-refresh-token",
                 )
             )
             await session.flush()

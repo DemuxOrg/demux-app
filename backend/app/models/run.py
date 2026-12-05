@@ -6,29 +6,51 @@
 - `processed_messages`: which Gmail messages a workspace has already processed.
 
 All of these hang off `workspaces`; user scoping goes through `workspaces.user_id`.
+
+Encrypted with the workspace's key (app/core/crypto.py): a run's input (edit messages,
+setup questions and answers), events, summary and error; a change's record type, id,
+before and after; a snapshot's data, guide, app and config. Message and thread ids
+(`processed_messages`, `changes.source_message_ids`) are the provider's opaque ids and
+stay in clear: without the inbox's tokens (encrypted) they open nothing.
 """
 
 import enum
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     Text,
+    false,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.crypto import SealedField, sealed
 from app.db.base import Base, IdMixin
+
+RUN_INPUT = SealedField("runs.input", "json", "workspace")
+RUN_EVENTS = SealedField("runs.events", "json", "workspace")
+RUN_SUMMARY = SealedField("runs.summary", "text", "workspace")
+RUN_ERROR = SealedField("runs.error", "text", "workspace")
+CHANGE_RECORD_TYPE = SealedField("changes.record_type", "text", "workspace")
+CHANGE_RECORD_ID = SealedField("changes.record_id", "text", "workspace")
+CHANGE_BEFORE = SealedField("changes.before", "json", "workspace")
+CHANGE_AFTER = SealedField("changes.after", "json", "workspace")
+SNAPSHOT_DATA = SealedField("snapshots.data", "json", "workspace")
+SNAPSHOT_GUIDE = SealedField("snapshots.guide", "text", "workspace")
+SNAPSHOT_APP_HTML = SealedField("snapshots.app_html", "text", "workspace")
+SNAPSHOT_CONFIG = SealedField("snapshots.config", "json", "workspace")
 
 
 class RunKind(enum.StrEnum):
@@ -65,14 +87,19 @@ class Run(IdMixin, Base):
     status: Mapped[RunStatus] = mapped_column(
         _enum(RunStatus, "run_status"), nullable=False, default=RunStatus.QUEUED
     )
-    input: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    input_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    input = sealed(RUN_INPUT, column="input_enc", owner="workspace_id", default=dict)
+    events_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    events = sealed(RUN_EVENTS, column="events_enc", owner="workspace_id", default=list)
+    summary_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    summary = sealed(RUN_SUMMARY, column="summary_enc", owner="workspace_id")
+    # A sync that found nothing (summary "No new emails"): kept in clear so such runs can
+    # be pruned and skipped in SQL.
+    no_new_emails: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
-    events: Mapped[list[Any]] = mapped_column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
-    )
-    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
-    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    error = sealed(RUN_ERROR, column="error_enc", owner="workspace_id")
     input_tokens: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
@@ -99,11 +126,17 @@ class Change(IdMixin, Base):
     run_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
     )
-    record_type: Mapped[str] = mapped_column(Text, nullable=False)
-    record_id: Mapped[str] = mapped_column(Text, nullable=False)
+    record_type_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    record_type = sealed(
+        CHANGE_RECORD_TYPE, column="record_type_enc", owner="workspace_id", default=str
+    )
+    record_id_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    record_id = sealed(CHANGE_RECORD_ID, column="record_id_enc", owner="workspace_id", default=str)
     op: Mapped[str] = mapped_column(Text, nullable=False)  # create | update | delete
-    before: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    after: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    before_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    before = sealed(CHANGE_BEFORE, column="before_enc", owner="workspace_id")
+    after_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    after = sealed(CHANGE_AFTER, column="after_enc", owner="workspace_id")
     source_message_ids: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, default=list, server_default=text("'{}'")
     )
@@ -124,10 +157,14 @@ class Snapshot(IdMixin, Base):
     run_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
     )
-    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    guide: Mapped[str] = mapped_column(Text, nullable=False)
-    app_html: Mapped[str | None] = mapped_column(Text, nullable=True)
-    config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    data_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    data = sealed(SNAPSHOT_DATA, column="data_enc", owner="workspace_id", default=dict)
+    guide_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    guide = sealed(SNAPSHOT_GUIDE, column="guide_enc", owner="workspace_id", default=str)
+    app_html_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    app_html = sealed(SNAPSHOT_APP_HTML, column="app_html_enc", owner="workspace_id")
+    config_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    config = sealed(SNAPSHOT_CONFIG, column="config_enc", owner="workspace_id", default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False
     )

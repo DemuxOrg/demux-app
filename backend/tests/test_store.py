@@ -124,10 +124,8 @@ async def test_snapshot_undo_roundtrip_and_retention(session, dev_user):
     await session.flush()
     restored = await store.undo(session, dev_user.id, ws.id)
     assert restored.data == {"loan": {"a": {"x": 1}}} and restored.guide == "g1"
-    undo_rows = await session.scalar(
-        select(func.count()).select_from(Change).where(Change.record_type == "_workspace")
-    )
-    assert undo_rows == 1
+    changes = await session.scalars(select(Change).where(Change.workspace_id == ws.id))
+    assert [c.record_type for c in changes].count("_workspace") == 1
     for _ in range(12):
         await store.take_snapshot(session, ws.id, None)
     n = await session.scalar(

@@ -34,20 +34,12 @@ async def _mailbox(spec: str, now: datetime | None):
         return FakeMailbox.from_file(arg, now=now)
     if kind in ("gmail", "mail"):
         # A connected mailbox (Gmail or Outlook) by its address, e.g. mail:me@outlook.com.
-        from sqlalchemy import select
-
         from app.db.session import SessionLocal
         from app.mail.fake import TimeBoxedMailbox
-        from app.models.connection import MailConnection
         from app.services import connections
 
         async with SessionLocal() as s:
-            conn = await s.scalar(
-                select(MailConnection)
-                .where(MailConnection.email == arg, MailConnection.refresh_token_enc.is_not(None))
-                .order_by(MailConnection.updated_at.desc())
-                .limit(1)
-            )
+            conn = await connections.find_by_address(s, arg)
         if conn is None:
             sys.exit(f"no connected mailbox {arg!r}")
         box = connections.open_mailbox(connections.ConnectionRef(conn.id, conn.provider))
