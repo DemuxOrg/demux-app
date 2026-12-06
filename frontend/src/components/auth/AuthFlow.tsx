@@ -26,7 +26,7 @@ import { StepTransition } from "@/components/motion/PageTransition";
 import { Reveal, RevealText } from "@/components/motion/Reveal";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
-import { LANDING_URL } from "@/lib/api";
+import { api, ApiError, LANDING_URL } from "@/lib/api";
 import { authClient } from "@/lib/auth-client";
 import { CODE_LENGTH, CodeInput } from "./CodeInput";
 
@@ -107,12 +107,26 @@ export function AuthFlow() {
 
   // Already signed in (e.g. back button): go straight to the workspaces. Otherwise
   // `?mode=sign-up` (the landing page's "Create your account" link) opens on sign-up.
+  // The API decides, not better-auth alone: the app sends a 401 from the API here, so
+  // trusting better-auth's session would bounce between /login and /workspaces forever
+  // whenever the two disagree (cookie not reaching the API, BETTER_AUTH_SECRET mismatch,
+  // unverified email). A session the API refuses is signed out instead.
   useEffect(() => {
-    authClient.getSession().then(({ data }) => {
-      if (data?.session) enterApp();
-      else if (
-        new URLSearchParams(window.location.search).get("mode") === "sign-up"
-      )
+    authClient.getSession().then(async ({ data }) => {
+      if (data?.session) {
+        try {
+          await api.me();
+          enterApp();
+          return;
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 401) {
+            await authClient.signOut().catch(() => undefined);
+            setError("Your session couldn't be confirmed. Please sign in again.");
+          }
+          return; // any other error (API down, …): stay here rather than loop
+        }
+      }
+      if (new URLSearchParams(window.location.search).get("mode") === "sign-up")
         setMode("sign-up");
     });
   }, []);
