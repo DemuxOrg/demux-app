@@ -124,6 +124,9 @@ async def test_callback_rejects_bad_state(client):
         "/api/v1/auth/microsoft/callback?code=c&state=bogus", follow_redirects=False
     )
     assert resp.headers["location"].endswith("/workspaces/new?error=bad_state&provider=outlook")
+    # A failed attempt clears the one-time state, like a successful one.
+    cleared = [h for h in resp.headers.get_list("set-cookie") if h.startswith(f"{STATE_COOKIE}=")]
+    assert cleared and "Max-Age=0" in cleared[0]
 
 
 async def test_callback_returns_to_the_page_it_started_from(client):

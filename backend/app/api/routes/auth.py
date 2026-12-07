@@ -174,7 +174,7 @@ async def mail_callback(
     back = _back(request.cookies.get(NEXT_COOKIE), workspace_id)
 
     def fail(code: str) -> RedirectResponse:
-        return _frontend(back, error=code, provider=provider.value)
+        return _cleared(_frontend(back, error=code, provider=provider.value))
 
     if error or not code or not state:
         return fail("denied")
@@ -193,7 +193,12 @@ async def mail_callback(
     except connections.NoRefreshTokenError:
         return fail("no_offline_access")
     logger.info("mailbox connected: user=%s provider=%s", user.id, provider.value)
-    resp = _frontend(back, mail="connected", provider=provider.value)
+    return _cleared(_frontend(back, mail="connected", provider=provider.value))
+
+
+def _cleared(resp: RedirectResponse) -> RedirectResponse:
+    """The flow's one-time cookies are dropped however the callback ends, so a state
+    can't be presented a second time."""
     for name in (STATE_COOKIE, NEXT_COOKIE, WORKSPACE_COOKIE):
         resp.delete_cookie(name, path=COOKIE_PATH)
     return resp
