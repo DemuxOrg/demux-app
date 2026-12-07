@@ -5,8 +5,8 @@ Rotation (docs/DATA_SECURITY.md, "Rotating the key"):
    DATA_ENCRYPTION_KEY, on the API and the worker; restart them. New writes use the new
    key; values under the old one still read.
 2. `make reencrypt` (or `python -m app.core.reencrypt` in the backend container): rewrites
-   every value still under an old key. Safe to run while the app is up (rows are locked
-   while they are rewritten) and to run again.
+   every value still under an old key. Safe to run while the app is up (each batch of
+   rows is locked while it is rewritten, then committed) and to run again.
 3. Remove the old key from DATA_ENCRYPTION_OLD_KEYS; restart.
 
 Logs counts only, never values.
@@ -14,6 +14,7 @@ Logs counts only, never values.
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,8 +29,15 @@ MODELS = (Workspace, Run, Change, Snapshot, MailConnection)
 BATCH = 200
 
 
-async def reencrypt(session: AsyncSession) -> dict[str, int]:
-    """Values rewritten per table. Caller commits."""
+async def reencrypt(
+    session: AsyncSession, commit: Callable[[], Awaitable[None]] | None = None
+) -> dict[str, int]:
+    """Values rewritten per table.
+
+    `commit` runs after every batch, which releases that batch's row locks: without it
+    the whole run is one transaction that keeps every row it has touched locked until
+    the end, and the app's syncs and edits wait on it. Without `commit`, the caller
+    commits (tests run inside a transaction they roll back)."""
     out: dict[str, int] = {}
     for model in MODELS:
         fields: dict[str, crypto.sealed] = model.__sealed__  # type: ignore[attr-defined]
@@ -50,7 +58,9 @@ async def reencrypt(session: AsyncSession) -> dict[str, int]:
                         setattr(obj, name, getattr(obj, name))  # old key in, current key out
                         count += 1
             await session.flush()
-            after = rows[-1].id
+            after = rows[-1].id  # read before a commit expires the rows
+            if commit is not None:
+                await commit()
         out[model.__tablename__] = count
     return out
 
@@ -62,8 +72,7 @@ async def main() -> None:
 
     setup_logging(settings.ENV, settings.LOG_LEVEL)
     async with SessionLocal() as session:
-        counts = await reencrypt(session)
-        await session.commit()
+        counts = await reencrypt(session, commit=session.commit)
     logger.info("re-encrypted with the current key: %s", counts)
     print(f"re-encrypted with the current key: {counts}")
 

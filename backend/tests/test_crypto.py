@@ -250,6 +250,31 @@ async def test_reencrypt_moves_every_value_to_the_current_key(session, dev_user,
     assert (await reencrypt(session)) == dict.fromkeys(counts, 0)  # nothing left to do
 
 
+async def test_reencrypt_commits_after_every_batch(session, dev_user, monkeypatch):
+    """Each batch is committed (releasing its row locks), not the whole run at the end."""
+    from app.core import reencrypt as module
+
+    monkeypatch.setattr(module, "BATCH", 2)
+    original, old = settings.DATA_ENCRYPTION_KEY, crypto.new_master_key()
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", old)
+    for i in range(5):
+        session.add(Workspace(user_id=dev_user.id, name=f"w{i}", prompt="p", data={}))
+    await session.flush()
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", crypto.new_master_key())
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_OLD_KEYS", f"{old},{original}")
+
+    commits = 0
+
+    async def commit() -> None:
+        nonlocal commits
+        commits += 1
+        await session.flush()  # stands in for COMMIT inside the test's transaction
+
+    counts = await module.reencrypt(session, commit=commit)
+    assert counts["workspaces"] >= 5
+    assert commits >= 3  # 5 workspaces in batches of 2, plus the other tables' batches
+
+
 # ------------------------------------------------------------------ session cookie
 
 COOKIE = "demux.session_token"
