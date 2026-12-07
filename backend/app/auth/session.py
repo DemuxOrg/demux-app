@@ -54,6 +54,16 @@ def sign_session_token(token: str, secret: str | None = None) -> str:
     return quote(f"{token}.{sig}", safe="")
 
 
+def secret_fingerprint(secret: str | None = None) -> str:
+    """8 hex characters naming BETTER_AUTH_SECRET without revealing it.
+
+    The frontend logs the same fingerprint at startup (frontend/src/lib/auth.ts): if the two
+    differ, every session cookie fails the signature check and every API call answers 401
+    right after a successful sign-in."""
+    value = settings.BETTER_AUTH_SECRET if secret is None else secret
+    return hashlib.sha256(f"demux-secret-fingerprint/{value}".encode()).hexdigest()[:8]
+
+
 def verified_token(cookie: str) -> str | None:
     """The session token in a better-auth cookie whose signature is valid, else None.
 
@@ -74,7 +84,14 @@ def verified_token(cookie: str) -> str | None:
         given = base64.b64decode(sig, validate=True)
     except ValueError:
         return None
-    return token if hmac.compare_digest(given, _signature(token, secret)) else None
+    if hmac.compare_digest(given, _signature(token, secret)):
+        return token
+    logger.warning(
+        "session cookie refused: its signature does not match BETTER_AUTH_SECRET "
+        "(API fingerprint %s; compare with the frontend's startup log)",
+        secret_fingerprint(secret),
+    )
+    return None
 
 
 async def user_for_session_token(session: AsyncSession, token: str) -> User | None:

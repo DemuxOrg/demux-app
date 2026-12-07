@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select, text
 
-from app.auth.session import sign_session_token
+from app.auth.session import secret_fingerprint, sign_session_token
 from app.core import crypto
 from app.core.config import Env, settings
 from app.models import (
@@ -250,6 +250,31 @@ async def test_reencrypt_moves_every_value_to_the_current_key(session, dev_user,
     assert (await reencrypt(session)) == dict.fromkeys(counts, 0)  # nothing left to do
 
 
+async def test_reencrypt_commits_after_every_batch(session, dev_user, monkeypatch):
+    """Each batch is committed (releasing its row locks), not the whole run at the end."""
+    from app.core import reencrypt as module
+
+    monkeypatch.setattr(module, "BATCH", 2)
+    original, old = settings.DATA_ENCRYPTION_KEY, crypto.new_master_key()
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", old)
+    for i in range(5):
+        session.add(Workspace(user_id=dev_user.id, name=f"w{i}", prompt="p", data={}))
+    await session.flush()
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", crypto.new_master_key())
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_OLD_KEYS", f"{old},{original}")
+
+    commits = 0
+
+    async def commit() -> None:
+        nonlocal commits
+        commits += 1
+        await session.flush()  # stands in for COMMIT inside the test's transaction
+
+    counts = await module.reencrypt(session, commit=commit)
+    assert counts["workspaces"] >= 5
+    assert commits >= 3  # 5 workspaces in batches of 2, plus the other tables' batches
+
+
 # ------------------------------------------------------------------ session cookie
 
 COOKIE = "demux.session_token"
@@ -286,6 +311,24 @@ async def test_cookie_signed_with_another_secret_is_refused(client, session):
     token = await _session_token(session)
     client.cookies.set(COOKIE, sign_session_token(token, "another-secret"))
     assert (await client.get("/api/v1/me")).status_code == 401
+
+
+async def test_a_secret_mismatch_is_logged_with_the_fingerprint(client, session, caplog):
+    """A frontend and API with different BETTER_AUTH_SECRETs refuse every session; the
+    log says so and names the API's fingerprint, never the secret or the token."""
+    token = await _session_token(session)
+    client.cookies.set(COOKIE, sign_session_token(token, "another-secret"))
+    with caplog.at_level("WARNING", logger="app.auth.session"):
+        assert (await client.get("/api/v1/me")).status_code == 401
+    assert secret_fingerprint() in caplog.text
+    assert token not in caplog.text
+    assert settings.BETTER_AUTH_SECRET not in caplog.text
+
+
+def test_secret_fingerprint_is_stable_and_short():
+    assert secret_fingerprint("a") == secret_fingerprint("a")
+    assert secret_fingerprint("a") != secret_fingerprint("b")
+    assert len(secret_fingerprint("a")) == 8
 
 
 async def test_unsigned_cookies_are_refused_in_production_without_the_secret(

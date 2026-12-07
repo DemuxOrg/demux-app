@@ -62,6 +62,8 @@ export function useWorkspace(id: string) {
   const refresh = useCallback(async () => {
     try {
       const w = await api.getWorkspace(id);
+      // An older answer from an overlapping refresh: the newer one already applied.
+      if (latest.current && w.data_version < latest.current.data_version) return;
       latest.current = w;
       lastFull.current = Date.now();
       // Polls mostly return what we have: keep the same object so nothing re-renders.
@@ -71,6 +73,9 @@ export function useWorkspace(id: string) {
         const version = w.data_version;
         jobs.push(
           api.getData(id).then((d) => {
+            // Two refreshes can overlap (the poll and the page coming back into view):
+            // an older answer arriving last must not replace newer data.
+            if (version < seen.current.data) return;
             setData(d);
             seen.current.data = version;
           }),
@@ -80,6 +85,7 @@ export function useWorkspace(id: string) {
         const version = w.app_version;
         jobs.push(
           api.getApp(id).then((a) => {
+            if (version < seen.current.app) return; // an older answer, arriving last
             setApp(a);
             seen.current.app = version;
           }),

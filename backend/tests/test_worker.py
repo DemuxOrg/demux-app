@@ -28,6 +28,37 @@ async def test_claim_one_run_per_workspace(session, dev_user):
     assert third is None  # ws's sync waits for its running build
 
 
+async def test_a_build_interrupted_by_a_restart_fails_its_workspace(session, dev_user):
+    """A deploy restarts the worker mid-build: the run is failed, and so is the workspace,
+    which would otherwise show "Building" forever with no run behind it (and never sync)."""
+    from app.models import WorkspaceStatus
+
+    await add_mailbox(session, dev_user.id)
+    ws = await create_workspace(session, dev_user.id, "orders")
+    claimed = await runs.claim_next(session)
+    assert claimed is not None and claimed.kind == RunKind.BUILD
+
+    assert await runs.fail_stale_running(session) == 1
+    await session.refresh(ws)
+    assert ws.status == WorkspaceStatus.FAILED
+    assert ws.last_error  # the failed view explains it and offers Try again
+    assert (await session.get(Run, claimed.id)).status == RunStatus.FAILED
+
+
+async def test_a_sync_interrupted_by_a_restart_keeps_its_workspace_ready(session, dev_user):
+    from app.models import WorkspaceStatus
+
+    await add_mailbox(session, dev_user.id)
+    ws = await create_workspace(session, dev_user.id, "orders", enqueue_build=False)
+    ws.status = WorkspaceStatus.READY
+    session.add(Run(workspace_id=ws.id, kind=RunKind.SYNC, status=RunStatus.RUNNING))
+    await session.flush()
+
+    assert await runs.fail_stale_running(session) == 1
+    await session.refresh(ws)
+    assert ws.status == WorkspaceStatus.READY
+
+
 async def test_execute_build_then_sync(session, session_factory, dev_user):
     from app.mail.fake import FakeMailbox
 

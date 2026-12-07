@@ -19,6 +19,7 @@ its `short_id` (the one in its URL), and gives the routes the UUID.
 `get_stripe` is the read-only Stripe client, or None when STRIPE_SECRET_KEY is unset.
 """
 
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated
@@ -37,6 +38,8 @@ from app.models.connection import MailConnection, MailProvider
 from app.models.user import User
 from app.services import access, admin_audit, workspaces
 
+logger = logging.getLogger(__name__)
+
 DEV_USER_EMAIL = "dev@demux.local"
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
@@ -49,6 +52,8 @@ async def get_current_user(request: Request, session: SessionDep) -> User:
         user = await user_for_session_token(session, token) if token else None
         if user is not None:
             return user
+        if token:  # signed correctly but no live session: expired, signed out or unverified
+            logger.info("session cookie refused: no live session for it")
         raise UnauthorizedError("Session expired. Sign in again.")
     if settings.ENV == Env.TEST:
         user = await session.scalar(select(User).where(User.email == DEV_USER_EMAIL))

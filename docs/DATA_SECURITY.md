@@ -224,6 +224,12 @@ this is a **one-time** setup, done **before** the push:
    storage level too (Scaleway setting).
 7. Remove `TOKEN_ENCRYPTION_KEY` from the worker (and the API, if it has it).
 
+To check that the API and the frontend hold the same `BETTER_AUTH_SECRET`, compare
+the fingerprint each logs at startup (`BETTER_AUTH_SECRET fingerprint …` in the API's
+logs, `[auth] BETTER_AUTH_SECRET fingerprint …` in the frontend's). If they differ, every
+sign-in succeeds and the API then refuses the session ("Your session couldn't be
+confirmed"); the API also logs `session cookie refused: its signature does not match`.
+
 After that, deploys need nothing new. Never change `DATA_ENCRYPTION_KEY` on a deploy:
 a different value can't read the existing data (to replace it, follow the rotation below).
 
