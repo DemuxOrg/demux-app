@@ -185,20 +185,40 @@ async def claim_next(session: AsyncSession) -> Run | None:
 
 
 async def fail_stale_running(session: AsyncSession) -> int:
-    """At worker start: runs left `running` by a crashed worker are failed."""
+    """At worker start: runs left `running` by a crashed or redeployed worker are failed.
+
+    An interrupted build also fails its workspace: left `building` with no run behind it,
+    its page would show the build forever, without the failed view's "Try again", and
+    the scheduler (ready workspaces only) would never sync it."""
+    from app.models.workspace import WORKSPACE_LAST_ERROR, WorkspaceStatus
+
     stale = list(
         await session.scalars(
             select(Run)
-            .options(load_only(Run.workspace_id, Run.status))
+            .options(load_only(Run.workspace_id, Run.kind, Run.status))
             .where(Run.status == RunStatus.RUNNING)
             .with_for_update()
         )
     )
     now = datetime.now(UTC)
+    message = "Interrupted (worker restarted)."
     for run in stale:
         run.status = RunStatus.FAILED
-        run.error = "Interrupted (worker restarted)."
+        run.error = message
         run.finished_at = now
+        if run.kind == RunKind.BUILD:
+            await session.execute(
+                update(Workspace)
+                .where(Workspace.id == run.workspace_id)
+                .values(
+                    status=WorkspaceStatus.FAILED,
+                    last_error_enc=WORKSPACE_LAST_ERROR.seal(
+                        "interrupted: The build was interrupted by a Demux update. Try again.",
+                        run.workspace_id,
+                    ),
+                )
+                .execution_options(synchronize_session=False)
+            )
     await session.flush()
     return len(stale)
 
