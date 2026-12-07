@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select, text
 
-from app.auth.session import sign_session_token
+from app.auth.session import secret_fingerprint, sign_session_token
 from app.core import crypto
 from app.core.config import Env, settings
 from app.models import (
@@ -286,6 +286,24 @@ async def test_cookie_signed_with_another_secret_is_refused(client, session):
     token = await _session_token(session)
     client.cookies.set(COOKIE, sign_session_token(token, "another-secret"))
     assert (await client.get("/api/v1/me")).status_code == 401
+
+
+async def test_a_secret_mismatch_is_logged_with_the_fingerprint(client, session, caplog):
+    """A frontend and API with different BETTER_AUTH_SECRETs refuse every session; the
+    log says so and names the API's fingerprint, never the secret or the token."""
+    token = await _session_token(session)
+    client.cookies.set(COOKIE, sign_session_token(token, "another-secret"))
+    with caplog.at_level("WARNING", logger="app.auth.session"):
+        assert (await client.get("/api/v1/me")).status_code == 401
+    assert secret_fingerprint() in caplog.text
+    assert token not in caplog.text
+    assert settings.BETTER_AUTH_SECRET not in caplog.text
+
+
+def test_secret_fingerprint_is_stable_and_short():
+    assert secret_fingerprint("a") == secret_fingerprint("a")
+    assert secret_fingerprint("a") != secret_fingerprint("b")
+    assert len(secret_fingerprint("a")) == 8
 
 
 async def test_unsigned_cookies_are_refused_in_production_without_the_secret(
