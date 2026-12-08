@@ -5,10 +5,9 @@ Login is handled by better-auth in the Next.js app. It sets an httpOnly cookie n
 `<token>.<signature>` (URL-encoded), the signature being base64 HMAC-SHA-256 of the token
 with BETTER_AUTH_SECRET. Frontend and backend share one site (localhost, or subdomains
 of one domain with AUTH_COOKIE_DOMAIN set in the frontend), so the browser sends the
-cookie to this API too. We check the signature, then look the token up in
-`auth_sessions`: the token is 32 random characters, unguessable, and the row is deleted
-on sign-out. Checking the signature means a token read from the database (a leaked dump)
-is not enough to call the API: the attacker would also need BETTER_AUTH_SECRET.
+cookie to this API too. We look the token up in `auth_sessions`: the token is 32 random
+characters, unguessable, and the row is deleted on sign-out. The signature is checked
+only to log a BETTER_AUTH_SECRET mismatch (see `verified_token`).
 
 OAuth `state` for the Gmail connection is a signed, short-lived nonce that is also set in
 a cookie so the callback can check that the same browser started the flow.
@@ -65,33 +64,33 @@ def secret_fingerprint(secret: str | None = None) -> str:
 
 
 def verified_token(cookie: str) -> str | None:
-    """The session token in a better-auth cookie whose signature is valid, else None.
+    """The session token in a better-auth cookie (`<token>.<signature>`), else None.
 
-    Without BETTER_AUTH_SECRET the signature can't be checked: refused in production
-    (the app doesn't start without it, see `require_production_secrets`), accepted with
-    a warning in dev and tests."""
+    The token is what authenticates: it is looked up in `auth_sessions`, as before
+    20261205. The signature is checked only to log a BETTER_AUTH_SECRET mismatch between
+    the frontend and this API; a mismatch doesn't refuse the session, because refusing
+    it signed every user out in production (frontend and API containers held different
+    secrets) with nothing users could do about it."""
     value = unquote(cookie)
     token, dot, sig = value.rpartition(".")
     if not dot or not token:
         return None
     secret = settings.BETTER_AUTH_SECRET
-    if not secret:
-        if settings.ENV == Env.PROD:
-            return None
-        logger.warning("BETTER_AUTH_SECRET is not set: session cookie signature not checked")
-        return token
+    if secret and not _signature_matches(token, sig, secret):
+        logger.warning(
+            "session cookie signature does not match BETTER_AUTH_SECRET (API fingerprint "
+            "%s; compare with the frontend's startup log). Accepted: the token decides.",
+            secret_fingerprint(secret),
+        )
+    return token
+
+
+def _signature_matches(token: str, sig: str, secret: str) -> bool:
     try:
         given = base64.b64decode(sig, validate=True)
     except ValueError:
-        return None
-    if hmac.compare_digest(given, _signature(token, secret)):
-        return token
-    logger.warning(
-        "session cookie refused: its signature does not match BETTER_AUTH_SECRET "
-        "(API fingerprint %s; compare with the frontend's startup log)",
-        secret_fingerprint(secret),
-    )
-    return None
+        return False
+    return hmac.compare_digest(given, _signature(token, secret))
 
 
 async def user_for_session_token(session: AsyncSession, token: str) -> User | None:

@@ -4,7 +4,7 @@
 - Key rotation: old keys still read, new writes use the current key.
 - The database holds no plaintext: every encrypted column is checked raw.
 - Encrypted attributes can't be used in SQL by mistake.
-- The API checks the signature of the session cookie.
+- The session token decides; a session cookie signature mismatch is only logged.
 """
 
 import base64
@@ -111,15 +111,13 @@ def test_missing_or_bad_key_is_refused(monkeypatch, value):
         crypto.encrypt(SECRET, "text", "workspaces.prompt", "workspace", OWNER)
 
 
-def test_production_needs_the_keys(monkeypatch):
+def test_production_needs_the_data_key(monkeypatch):
     monkeypatch.setattr(settings, "ENV", Env.PROD)
     monkeypatch.setattr(settings, "BETTER_AUTH_SECRET", "")
-    with pytest.raises(RuntimeError, match="BETTER_AUTH_SECRET"):
-        settings.require_production_secrets()
-    settings.require_production_secrets(api=False)  # the worker reads no cookie
+    settings.require_production_secrets()  # optional: only logs a mismatch
     monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "")
     with pytest.raises(RuntimeError, match="DATA_ENCRYPTION_KEY"):
-        settings.require_production_secrets(api=False)
+        settings.require_production_secrets()
 
 
 def test_encrypted_attributes_cannot_be_used_in_sql():
@@ -299,27 +297,32 @@ async def test_signed_cookie_is_accepted(client, session):
     assert r.status_code == 200 and r.json()["email"] == "signed@x.example"
 
 
-@pytest.mark.parametrize("signature", ["", "c2lnbmF0dXJl", "forged"])
-async def test_token_from_the_database_alone_is_refused(client, session, signature):
-    """A leaked `auth_sessions` row is not enough: the cookie must be signed."""
+@pytest.mark.parametrize("signature", ["c2lnbmF0dXJl", "forged"])
+async def test_a_bad_signature_does_not_refuse_a_live_session(client, session, signature):
+    """Refusing it signed every user out in production when the frontend and API held
+    different BETTER_AUTH_SECRETs: the token, looked up in auth_sessions, decides."""
     token = await _session_token(session)
-    client.cookies.set(COOKIE, f"{token}.{signature}" if signature else token)
+    client.cookies.set(COOKIE, f"{token}.{signature}")
+    assert (await client.get("/api/v1/me")).status_code == 200
+
+
+async def test_a_cookie_without_a_signature_part_is_refused(client, session):
+    token = await _session_token(session)
+    client.cookies.set(COOKIE, token)
     assert (await client.get("/api/v1/me")).status_code == 401
 
 
-async def test_cookie_signed_with_another_secret_is_refused(client, session):
-    token = await _session_token(session)
-    client.cookies.set(COOKIE, sign_session_token(token, "another-secret"))
+async def test_an_unknown_token_is_refused_whatever_its_signature(client, session):
+    client.cookies.set(COOKIE, sign_session_token(uuid.uuid4().hex))
     assert (await client.get("/api/v1/me")).status_code == 401
 
 
 async def test_a_secret_mismatch_is_logged_with_the_fingerprint(client, session, caplog):
-    """A frontend and API with different BETTER_AUTH_SECRETs refuse every session; the
-    log says so and names the API's fingerprint, never the secret or the token."""
+    """The log names the API's fingerprint, never the secret or the token."""
     token = await _session_token(session)
     client.cookies.set(COOKIE, sign_session_token(token, "another-secret"))
     with caplog.at_level("WARNING", logger="app.auth.session"):
-        assert (await client.get("/api/v1/me")).status_code == 401
+        assert (await client.get("/api/v1/me")).status_code == 200
     assert secret_fingerprint() in caplog.text
     assert token not in caplog.text
     assert settings.BETTER_AUTH_SECRET not in caplog.text
@@ -331,11 +334,9 @@ def test_secret_fingerprint_is_stable_and_short():
     assert len(secret_fingerprint("a")) == 8
 
 
-async def test_unsigned_cookies_are_refused_in_production_without_the_secret(
-    client, session, monkeypatch
-):
+async def test_production_accepts_sessions_without_the_secret(client, session, monkeypatch):
     token = await _session_token(session)
     monkeypatch.setattr(settings, "ENV", Env.PROD)
     monkeypatch.setattr(settings, "BETTER_AUTH_SECRET", "")
     client.cookies.set(COOKIE, sign_session_token(token, "whatever"))
-    assert (await client.get("/api/v1/me")).status_code == 401
+    assert (await client.get("/api/v1/me")).status_code == 200
