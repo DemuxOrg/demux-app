@@ -56,9 +56,8 @@ class Settings(BaseSettings):
     # Legacy Fernet key: only read by the migration that re-encrypts mail tokens stored
     # before per-user encryption (20261205). Remove it once that migration has run.
     TOKEN_ENCRYPTION_KEY: str = ""
-    # better-auth's secret (same value as the frontend's): the API checks the signature
-    # of the session cookie with it, so a session token read from the database alone
-    # can't be used to call the API.
+    # better-auth's secret (same value as the frontend's). Optional: only used to log a
+    # mismatch with the frontend's (app/auth/session.py); the session token decides.
     BETTER_AUTH_SECRET: str = ""
 
     # --- LLM (any OpenAI-compatible endpoint with tool calling) ---
@@ -146,13 +145,12 @@ class Settings(BaseSettings):
     # The marketing site, where people subscribe (links on the "no access" screen).
     LANDING_URL: str = "https://www.usedemux.com"
 
-    def require_production_secrets(self, *, api: bool = True) -> None:
-        """In production, refuse to start without the keys that protect user data: an API
-        or worker without them would fail on every request instead. The worker reads no
-        session cookie, so it needs only DATA_ENCRYPTION_KEY."""
+    def require_production_secrets(self) -> None:
+        """In production, refuse to start without the key that protects user data: an API
+        or worker without it would fail on every request instead."""
         if self.ENV != Env.PROD:
             return
-        needed = ("DATA_ENCRYPTION_KEY", "BETTER_AUTH_SECRET") if api else ("DATA_ENCRYPTION_KEY",)
+        needed = ("DATA_ENCRYPTION_KEY",)
         missing = [k for k in needed if not getattr(self, k)]
         if missing:
             raise RuntimeError(f"Set {', '.join(missing)} (see docs/DATA_SECURITY.md).")

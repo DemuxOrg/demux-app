@@ -381,7 +381,7 @@ class Worker:
 
 async def main() -> None:
     setup_logging(settings.ENV, settings.LOG_LEVEL)
-    settings.require_production_secrets(api=False)
+    settings.require_production_secrets()
     worker = Worker()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

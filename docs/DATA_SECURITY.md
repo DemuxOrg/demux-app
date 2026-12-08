@@ -14,9 +14,12 @@ security assessment (CASA) or from a security questionnaire. Code: `backend/app/
   content with **that workspace's own key**, every inbox connection (address and OAuth
   tokens) with **a key unique to its user**. The database, its dumps and its backups
   hold only ciphertext for these.
-- **Login secrets are not usable from the database:** passwords are hashed (scrypt),
-  login codes are hashed, and a session token read from the database is refused by the
-  API without the cookie signature, which needs a secret that isn't in the database.
+- **Login secrets are hashed:** passwords (scrypt) and login codes. Session tokens are
+  stored as-is: like any session store, a live token read from the database could call
+  the API until it expires or the user signs out. (From 2026-12-05 to 12-08 the API also
+  required the cookie's signature; that signed every production user out when the
+  frontend and API held different `BETTER_AUTH_SECRET`s, so the token decides again and a
+  mismatch is only logged.)
 - **The keys are not in the database.** One master key (`DATA_ENCRYPTION_KEY`) lives in
   the environment / secret manager of the API and the worker; every per-workspace and
   per-user key is derived from it when needed and never stored.
@@ -59,7 +62,7 @@ Everything else is stored as is.
 |---|---|---|
 | `users` | id, email, name, first_name, last_name, email_verified, image, is_admin, created/updated | The login identity. Clear, because better-auth looks people up by email. |
 | `auth_accounts` | user_id, provider_id ("credential"), **password #** | scrypt hash: can't be reversed. The token columns stay empty (no social login). |
-| `auth_sessions` | user_id, token, expires_at, ip_address, user_agent | One row per signed-in browser. The token alone is useless: the API and the frontend both require the cookie's HMAC signature, made with `BETTER_AUTH_SECRET`, which is not in the database. |
+| `auth_sessions` | user_id, token, expires_at, ip_address, user_agent | One row per signed-in browser. The frontend requires the cookie's HMAC signature (`BETTER_AUTH_SECRET`); the API looks the token up and only logs a signature mismatch (§1). |
 | `auth_verifications` | identifier (email + purpose), **value #**, expires_at | The 6-digit login codes, hashed (`storeOTP: "hashed"`), valid 10 minutes. |
 
 ### Access and billing
@@ -155,7 +158,7 @@ pulse reads no encrypted column.
 | Who / what | Can they read users' data? |
 |---|---|
 | Someone with a database dump, a backup or the disk | **No.** They see the clear columns of §3: who has an account, names, dates, counts, costs, statuses. |
-| SQL injection or a leaked read-only DB login | **No**, same as above. Session tokens are refused without the signature; login codes are hashed. |
+| SQL injection or a leaked read-only DB login | **No**, same as above, except that a live session token could call the API as that user until it expires (§1); login codes are hashed. |
 | Someone with database console access (pgAdmin, the Scaleway console) | **No**, same as above. |
 | Someone with only `DATA_ENCRYPTION_KEY` | **No**: they also need the database. |
 | Someone with the database **and** `DATA_ENCRYPTION_KEY` (full production access) | **Yes.** Keep the key in the secret manager, give production access to as few people as possible, and never put the key next to a backup. |
@@ -199,7 +202,7 @@ this is a **one-time** setup, done **before** the push:
 | worker | `DATA_ENCRYPTION_KEY` | Runs the migration (encrypts existing data), then reads and writes encrypted data |
 | worker | `TOKEN_ENCRYPTION_KEY` (already there: keep it) | The migration decrypts the old Fernet tokens with it, once |
 | API | `DATA_ENCRYPTION_KEY` (same value as the worker) | Reads and writes encrypted data |
-| API | `BETTER_AUTH_SECRET` (same value as the frontend) | Checks session cookie signatures |
+| API | `BETTER_AUTH_SECRET` (optional, same value as the frontend) | Logs a session cookie signature mismatch |
 | frontend | nothing new | Hashed login codes are a code change |
 
 1. Generate the key once:
@@ -214,9 +217,8 @@ this is a **one-time** setup, done **before** the push:
    the old API can fail workspace requests.
 4. If a secret is missing, nothing is half-done: without `DATA_ENCRYPTION_KEY` or
    `TOKEN_ENCRYPTION_KEY` the worker's migration stops and changes nothing, so the deploy
-   fails before the API is touched. Without `DATA_ENCRYPTION_KEY` or
-   `BETTER_AUTH_SECRET` the new API refuses to start (after the migration ran): add the
-   secret and redeploy.
+   fails before the API is touched. Without `DATA_ENCRYPTION_KEY` the new API refuses
+   to start (after the migration ran): add the secret and redeploy.
 5. Remove the old plaintext row versions from the table files:
    `VACUUM FULL workspaces, runs, changes, snapshots, mail_connections;`
 6. Delete the backups taken before the migration (they hold plaintext) or note when they
@@ -226,9 +228,8 @@ this is a **one-time** setup, done **before** the push:
 
 To check that the API and the frontend hold the same `BETTER_AUTH_SECRET`, compare
 the fingerprint each logs at startup (`BETTER_AUTH_SECRET fingerprint …` in the API's
-logs, `[auth] BETTER_AUTH_SECRET fingerprint …` in the frontend's). If they differ, every
-sign-in succeeds and the API then refuses the session ("Your session couldn't be
-confirmed"); the API also logs `session cookie refused: its signature does not match`.
+logs, `[auth] BETTER_AUTH_SECRET fingerprint …` in the frontend's). If they differ, sign-in
+still works; the API logs `session cookie signature does not match BETTER_AUTH_SECRET`.
 
 After that, deploys need nothing new. Never change `DATA_ENCRYPTION_KEY` on a deploy:
 a different value can't read the existing data (to replace it, follow the rotation below).
@@ -249,8 +250,8 @@ old key stays readable: rotation can't undo a past leak.
 `make setup` / `make up` add `DATA_ENCRYPTION_KEY` to `.env`; the next start migrates the
 dev database. Never change that key on a database that has data (it becomes unreadable;
 `make reset` starts over). Native dev (`make backend` + `make frontend`): the frontend's
-`BETTER_AUTH_SECRET` (in `frontend/.env.local`) must equal the one in `.env`, or the API
-answers 401.
+`BETTER_AUTH_SECRET` (in `frontend/.env.local`) should equal the one in `.env`, or the API
+logs a signature mismatch on every request.
 
 ## 9. Rules for developers
 
