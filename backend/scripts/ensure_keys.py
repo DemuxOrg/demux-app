@@ -1,24 +1,21 @@
 """Fill missing secrets in an env file: `ensure_keys.py [ENV_FILE] [KEY | KEY@SOURCE ...]`.
 
-Keys default to SECRET_KEY, DATA_ENCRYPTION_KEY (backend: encrypts user data at rest,
-docs/DATA_SECURITY.md), BETTER_AUTH_SECRET (frontend login; the API checks session
-cookies with it) and INTERNAL_API_SECRET (frontend server → API sign-up check). `KEY@SOURCE`
+Keys default to SECRET_KEY, TOKEN_ENCRYPTION_KEY (backend), BETTER_AUTH_SECRET (frontend
+login) and INTERNAL_API_SECRET (frontend server → API sign-up check). `KEY@SOURCE`
 copies the value from another env file instead of generating one, for secrets both sides
 must share (`INTERNAL_API_SECRET@../.env`). Run by `make setup` / `make env`. Never
 prints the keys.
 """
 
-import base64
-import os
 import secrets
 import sys
 from pathlib import Path
 
+from cryptography.fernet import Fernet
+
 MAKERS = {
     "SECRET_KEY": lambda: secrets.token_urlsafe(48),
-    # 32 random bytes, base64 (app/core/crypto.py). Never regenerate it for a database
-    # that holds data: the data would be unreadable.
-    "DATA_ENCRYPTION_KEY": lambda: base64.b64encode(os.urandom(32)).decode(),
+    "TOKEN_ENCRYPTION_KEY": lambda: Fernet.generate_key().decode(),
     "BETTER_AUTH_SECRET": lambda: secrets.token_urlsafe(48),
     "INTERNAL_API_SECRET": lambda: secrets.token_urlsafe(48),
 }

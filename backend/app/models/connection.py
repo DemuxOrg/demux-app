@@ -1,8 +1,7 @@
 """`mail_connections` table: the inboxes a user connected, Gmail and/or Outlook.
 
 Connections belong to the Demux account, not to a workspace: a user connects Gmail,
-Outlook or both once (address and tokens encrypted with the user's key, AES-256-GCM,
-see app/core/crypto.py), and each
+Outlook or both once (encrypted tokens, Fernet, see app/auth/crypto.py), and each
 workspace reads one of them (`workspaces.mail_provider`). Deleting a workspace keeps
 the connection; two workspaces may read the same inbox.
 
@@ -22,25 +21,11 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import (
-    Boolean,
-    DateTime,
-    Enum,
-    ForeignKey,
-    LargeBinary,
-    Text,
-    UniqueConstraint,
-    false,
-)
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Text, UniqueConstraint, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.crypto import SealedField, sealed
 from app.db.base import Base, IdMixin, TimestampMixin
-
-CONNECTION_EMAIL = SealedField("mail_connections.email", "text", "user")
-CONNECTION_ACCESS_TOKEN = SealedField("mail_connections.access_token", "text", "user")
-CONNECTION_REFRESH_TOKEN = SealedField("mail_connections.refresh_token", "text", "user")
 
 
 class MailProvider(enum.StrEnum):
@@ -68,13 +53,10 @@ class MailConnection(IdMixin, TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
     provider: Mapped[MailProvider] = mapped_column(MAIL_PROVIDER_ENUM, nullable=False)
-    email_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    email = sealed(CONNECTION_EMAIL, column="email_enc", owner="user_id", default=str)
+    email: Mapped[str] = mapped_column(Text, nullable=False)
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
-    access_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    access_token = sealed(CONNECTION_ACCESS_TOKEN, column="access_token_enc", owner="user_id")
-    refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    refresh_token = sealed(CONNECTION_REFRESH_TOKEN, column="refresh_token_enc", owner="user_id")
+    access_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    refresh_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

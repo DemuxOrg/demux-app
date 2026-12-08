@@ -29,7 +29,6 @@
  *   resolves itself (`backend/app/auth/session.py`). Gmail tokens never touch this code.
  */
 import "server-only";
-import { createHash } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
@@ -43,16 +42,6 @@ const timestamps = {
   updatedAt: "updated_at",
 } as const;
 const cookieDomain = process.env.AUTH_COOKIE_DOMAIN;
-
-// The API logs the same fingerprint at startup ("BETTER_AUTH_SECRET fingerprint …",
-// backend/app/auth/session.py): if the two differ, the API refuses every session right
-// after sign-in. Eight hex characters of a hash: they don't reveal the secret.
-console.info(
-  `[auth] BETTER_AUTH_SECRET fingerprint ${createHash("sha256")
-    .update(`demux-secret-fingerprint/${process.env.BETTER_AUTH_SECRET ?? ""}`)
-    .digest("hex")
-    .slice(0, 8)}`,
-);
 
 const SEND_CODE = "/email-otp/send-verification-otp";
 
@@ -178,9 +167,6 @@ export const auth = betterAuth({
       otpLength: 6,
       expiresIn: OTP_MINUTES * 60,
       allowedAttempts: 5,
-      // Only a hash of each code is stored (auth_verifications), so a database read
-      // can't sign anyone in (docs/DATA_SECURITY.md). A new request sends a new code.
-      storeOTP: "hashed",
       sendVerificationOnSignUp: true,
       overrideDefaultEmailVerification: true,
       disableSignUp: true, // accounts are created only by email + password sign-up

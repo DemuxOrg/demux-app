@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.llm import LLMReply, ToolCall
+from app.auth.crypto import encrypt
 from app.models.connection import MailConnection, MailProvider
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -185,7 +186,7 @@ async def add_mailbox(
         provider=provider,
         email=email,
         account_id=account_id or f"{provider.value}:{email}",
-        refresh_token="test-refresh-token",
+        refresh_token_enc=encrypt("test-refresh-token"),
     )
     session.add(conn)
     await session.flush()

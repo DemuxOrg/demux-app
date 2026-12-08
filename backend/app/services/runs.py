@@ -3,36 +3,23 @@ agent flows.
 
 User-facing functions take `user_id` and scope through `workspaces.user_id`. Worker
 functions operate on ids the worker claimed itself.
-
-A run's input, events, summary and error are encrypted with its workspace's key
-(app/core/crypto.py). The ORM attributes read and write plaintext; the Core statements
-below seal values themselves, and the JSON that two writers share (input, events) is
-changed under a row lock instead of with SQL `||`.
 """
 
 import asyncio
 import uuid
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, select, update
+from sqlalchemy import and_, delete, exists, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import load_only
 
 from app.agent.context import BudgetExceeded, WorkspaceState
 from app.core.config import settings
 from app.core.errors import ConflictError
-from app.models.run import RUN_EVENTS, RUN_INPUT, Change, Run, RunKind, RunStatus
+from app.models.run import Change, Run, RunKind, RunStatus
 from app.models.usage import LLMCall
-from app.models.workspace import (
-    WORKSPACE_APP_HTML,
-    WORKSPACE_CONFIG,
-    WORKSPACE_GUIDE,
-    Workspace,
-    provisional_name,
-)
+from app.models.workspace import Workspace, WorkspaceStatus, provisional_name
 from app.services import store
 from app.services.store import ChangeRow
 
@@ -84,51 +71,24 @@ async def list_runs(session: AsyncSession, workspace_id: uuid.UUID, limit: int) 
 
 
 async def recent_summaries(session: AsyncSession, workspace_id: uuid.UUID, n: int = 5) -> list[str]:
-    rows = await session.scalars(
-        select(Run)
-        .options(load_only(Run.workspace_id, Run.kind, Run.summary_enc, Run.input_enc))
+    rows = await session.execute(
+        select(Run.kind, Run.summary, Run.input)
         .where(
             Run.workspace_id == workspace_id,
             Run.status == RunStatus.DONE,
-            Run.summary_enc.is_not(None),
-            Run.no_new_emails.is_(False),
+            Run.summary.is_not(None),
+            Run.summary != NO_NEW_EMAILS,
         )
         .order_by(Run.created_at.desc())
         .limit(n)
     )
     out = []
-    for run in rows:
-        prefix = f"{run.kind.value}"
-        payload = run.input
-        if run.kind == RunKind.EDIT and payload.get("text"):
+    for kind, summary, payload in rows:
+        prefix = f"{kind.value}"
+        if kind == RunKind.EDIT and payload.get("text"):
             prefix += f' (user asked: "{payload["text"][:200]}")'
-        out.append(f"{prefix}: {run.summary}")
+        out.append(f"{prefix}: {summary}")
     return list(reversed(out))
-
-
-async def update_input(
-    session: AsyncSession, run_id: uuid.UUID, change: Callable[[dict[str, Any]], None]
-) -> dict[str, Any]:
-    """Change a run's input in place under a row lock and store it re-encrypted. The API
-    (the user's answers) and the worker (questions, their state) write different keys of
-    it at the same time; the lock keeps either from losing the other's. Caller commits."""
-    row = (
-        await session.execute(
-            select(Run.workspace_id, Run.input_enc).where(Run.id == run_id).with_for_update()
-        )
-    ).one_or_none()
-    if row is None:
-        return {}
-    workspace_id, blob = row
-    value = dict(RUN_INPUT.open(blob, workspace_id) or {})
-    change(value)
-    await session.execute(
-        update(Run)
-        .where(Run.id == run_id)
-        .values(input_enc=RUN_INPUT.seal(value, workspace_id))
-        .execution_options(synchronize_session=False)
-    )
-    return value
 
 
 async def list_changes(
@@ -190,36 +150,26 @@ async def fail_stale_running(session: AsyncSession) -> int:
     An interrupted build also fails its workspace: left `building` with no run behind it,
     its page would show the build forever, without the failed view's "Try again", and
     the scheduler (ready workspaces only) would never sync it."""
-    from app.models.workspace import WORKSPACE_LAST_ERROR, WorkspaceStatus
-
-    stale = list(
-        await session.scalars(
-            select(Run)
-            .options(load_only(Run.workspace_id, Run.kind, Run.status))
-            .where(Run.status == RunStatus.RUNNING)
-            .with_for_update()
+    result = await session.execute(
+        update(Run)
+        .where(Run.status == RunStatus.RUNNING)
+        .values(
+            status=RunStatus.FAILED, error="Interrupted (worker restarted).", finished_at=func.now()
         )
+        .returning(Run.workspace_id, Run.kind)
     )
-    now = datetime.now(UTC)
-    message = "Interrupted (worker restarted)."
-    for run in stale:
-        run.status = RunStatus.FAILED
-        run.error = message
-        run.finished_at = now
-        if run.kind == RunKind.BUILD:
-            await session.execute(
-                update(Workspace)
-                .where(Workspace.id == run.workspace_id)
-                .values(
-                    status=WorkspaceStatus.FAILED,
-                    last_error_enc=WORKSPACE_LAST_ERROR.seal(
-                        "interrupted: The build was interrupted by a Demux update. Try again.",
-                        run.workspace_id,
-                    ),
-                )
-                .execution_options(synchronize_session=False)
+    stale = result.all()
+    builds = {ws_id for ws_id, kind in stale if kind == RunKind.BUILD}
+    if builds:
+        await session.execute(
+            update(Workspace)
+            .where(Workspace.id.in_(builds))
+            .values(
+                status=WorkspaceStatus.FAILED,
+                last_error="interrupted: The build was interrupted by a Demux update. Try again.",
             )
-    await session.flush()
+            .execution_options(synchronize_session=False)
+        )
     return len(stale)
 
 
@@ -320,7 +270,7 @@ async def prune_empty_syncs(
             Run.workspace_id == workspace_id,
             Run.kind == RunKind.SYNC,
             Run.status == RunStatus.DONE,
-            Run.no_new_emails.is_(True),
+            Run.summary == NO_NEW_EMAILS,
             Run.id != keep,
         )
     )
@@ -359,35 +309,31 @@ class DbPersister:
             await s.commit()
 
     async def save_guide(self, state: WorkspaceState) -> None:
-        await self._ws_update(guide_enc=WORKSPACE_GUIDE.seal(state.guide, self.workspace_id))
+        await self._ws_update(guide=state.guide)
 
     async def save_name(self, state: WorkspaceState) -> None:
         # Only while the workspace still has its creation name: a rename by the user
-        # (before a rebuild, or while this build runs) always wins. The name is encrypted,
-        # so it is compared here, under the row lock, rather than in SQL.
+        # (before a rebuild, or while this build runs) always wins.
         async with self.sf() as s:
-            ws = await s.scalar(
-                select(Workspace)
-                .options(load_only(Workspace.name_enc))
-                .where(Workspace.id == self.workspace_id)
-                .with_for_update()
+            await s.execute(
+                update(Workspace)
+                .where(
+                    Workspace.id == self.workspace_id,
+                    Workspace.name == provisional_name(state.prompt),
+                )
+                .values(name=state.name)
             )
-            if ws is not None and ws.name == provisional_name(state.prompt):
-                ws.name = state.name
             await s.commit()
 
     async def save_config(self, state: WorkspaceState) -> None:
-        await self._ws_update(config_enc=WORKSPACE_CONFIG.seal(state.config, self.workspace_id))
+        await self._ws_update(config=state.config)
 
     async def save_app(self, state: WorkspaceState) -> None:
         async with self.sf() as s:
             version = await s.scalar(
                 update(Workspace)
                 .where(Workspace.id == self.workspace_id)
-                .values(
-                    app_html_enc=WORKSPACE_APP_HTML.seal(state.app_html, self.workspace_id),
-                    app_version=Workspace.app_version + 1,
-                )
+                .values(app_html=state.app_html, app_version=Workspace.app_version + 1)
                 .returning(Workspace.app_version)
             )
             await s.commit()
@@ -397,16 +343,12 @@ class DbPersister:
         await self._ws_update(last_synced_at=state.last_synced_at)
 
     async def add_event(self, event: dict[str, Any]) -> None:
+        import json
+
         async with self.sf() as s:
-            blob = await s.scalar(
-                select(Run.events_enc).where(Run.id == self.run_id).with_for_update()
-            )
-            events = list(RUN_EVENTS.open(blob, self.workspace_id) or [])
-            events.append(event)
             await s.execute(
-                update(Run)
-                .where(Run.id == self.run_id)
-                .values(events_enc=RUN_EVENTS.seal(events, self.workspace_id))
+                text("UPDATE runs SET events = events || CAST(:ev AS jsonb) WHERE id = :id"),
+                {"ev": json.dumps([event]), "id": self.run_id},
             )
             await s.commit()
 
@@ -434,15 +376,20 @@ class DbPersister:
             )
 
     async def set_setup(self, key: str, value: Any) -> None:
+        import json
+
         # One key at a time: the API writes the user's answers into the same JSON.
         async with self.sf() as s:
-            await update_input(s, self.run_id, lambda current: current.update({key: value}))
+            await s.execute(
+                text("UPDATE runs SET input = input || CAST(:patch AS jsonb) WHERE id = :id"),
+                {"patch": json.dumps({key: value}), "id": self.run_id},
+            )
             await s.commit()
 
     async def get_setup(self) -> dict[str, Any]:
         async with self.sf() as s:
-            blob = await s.scalar(select(Run.input_enc).where(Run.id == self.run_id))
-        return dict(RUN_INPUT.open(blob, self.workspace_id) or {})
+            value = await s.scalar(select(Run.input).where(Run.id == self.run_id))
+        return dict(value or {})
 
     async def processed_ids(self) -> set[str]:
         async with self.sf() as s:

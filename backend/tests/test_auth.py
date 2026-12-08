@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.auth.session import check_state, make_state, sign_session_token
+from app.auth.crypto import decrypt, encrypt
+from app.auth.session import check_state, make_state
 from app.core.config import Env, settings
 from app.models.access import AccessGrant
 from app.models.auth import AuthSession
@@ -27,7 +28,12 @@ async def _signed_in_user(session, email, *, verified=True, expires_in=timedelta
         AuthSession(user_id=user.id, token=token, expires_at=datetime.now(UTC) + expires_in)
     )
     await session.flush()
-    return user, sign_session_token(token)
+    return user, f"{token}.c2lnbmF0dXJl"
+
+
+def test_token_encryption_roundtrip():
+    enc = encrypt("ya29.secret")
+    assert enc != "ya29.secret" and decrypt(enc) == "ya29.secret"
 
 
 def test_state_tokens():

@@ -8,11 +8,6 @@ spec §2.1) and `guide` (the agent's own notes). `config` holds `{"queries": [..
 app/models/connection.py); NULL only in dev, for the sample mailbox.
 Deleting a user cascades to their workspaces.
 
-Encrypted (app/core/crypto.py, the workspace's own key): name, prompt, config, guide,
-app_html, data, last_error. Each is stored in a `*_enc` bytea column and read through a
-`sealed` attribute of the same name; Core statements must seal values themselves
-(`WORKSPACE_DATA.seal(data, workspace_id)`). `record_count` is kept in clear for /admin.
-
 `workspace_creations` keeps one row per workspace a user created, even after it is
 deleted: the monthly allowance of new workspaces counts them (app/services/workspaces.py).
 `workspace_allowance_grants` holds the extra ones support gave for a month (/admin).
@@ -24,11 +19,10 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Date, DateTime, Enum, ForeignKey, Index, Integer, LargeBinary, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Date, DateTime, Enum, ForeignKey, Index, Integer, Text, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.crypto import SealedField, sealed
 from app.db.base import Base, IdMixin, TimestampMixin
 from app.models.connection import MAIL_PROVIDER_ENUM, MailProvider
 
@@ -40,26 +34,6 @@ def new_short_id() -> str:
     """The workspace's id in its URL (`/workspaces/<name>-<short_id>`): 8 random
     lowercase letters and digits, unique across all workspaces."""
     return "".join(secrets.choice(SHORT_ID_ALPHABET) for _ in range(SHORT_ID_LENGTH))
-
-
-WORKSPACE_NAME = SealedField("workspaces.name", "text", "workspace")
-WORKSPACE_PROMPT = SealedField("workspaces.prompt", "text", "workspace")
-WORKSPACE_CONFIG = SealedField("workspaces.config", "json", "workspace")
-WORKSPACE_GUIDE = SealedField("workspaces.guide", "text", "workspace")
-WORKSPACE_APP_HTML = SealedField("workspaces.app_html", "text", "workspace")
-WORKSPACE_DATA = SealedField("workspaces.data", "json", "workspace")
-WORKSPACE_LAST_ERROR = SealedField("workspaces.last_error", "text", "workspace")
-
-
-def visible_record_count(data: dict[str, Any] | None) -> int:
-    """Records outside `_`-types: `workspaces.record_count`, what /admin shows."""
-    return sum(
-        len(v) for t, v in (data or {}).items() if isinstance(v, dict) and not t.startswith("_")
-    )
-
-
-def _count_records(ws: "Workspace", data: dict[str, Any] | None) -> None:
-    ws.record_count = visible_record_count(data)
 
 
 def provisional_name(prompt: str) -> str:
@@ -82,12 +56,11 @@ class Workspace(IdMixin, TimestampMixin, Base):
     )
     # In the URL instead of the UUID; the name before it is cosmetic (frontend).
     short_id: Mapped[str] = mapped_column(Text, unique=True, nullable=False, default=new_short_id)
-    name_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    name = sealed(WORKSPACE_NAME, column="name_enc", owner="id", default=str)
-    prompt_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    prompt = sealed(WORKSPACE_PROMPT, column="prompt_enc", owner="id", default=str)
-    config_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    config = sealed(WORKSPACE_CONFIG, column="config_enc", owner="id", default=dict)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
     status: Mapped[WorkspaceStatus] = mapped_column(
         Enum(
             WorkspaceStatus,
@@ -101,19 +74,10 @@ class Workspace(IdMixin, TimestampMixin, Base):
     last_refreshed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    guide_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    guide = sealed(WORKSPACE_GUIDE, column="guide_enc", owner="id", default=str)
-    app_html_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    app_html = sealed(WORKSPACE_APP_HTML, column="app_html_enc", owner="id")
-    data_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    data = sealed(
-        WORKSPACE_DATA, column="data_enc", owner="id", default=dict, on_set=_count_records
-    )
-    # Records in `data` (outside `_`-types), kept in clear so /admin counts them without
-    # decrypting anything. Set with every `data` write (`_count_records`, and
-    # app/services/store.py for the Core update).
-    record_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default="0"
+    guide: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    app_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    data: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
     data_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
@@ -124,8 +88,7 @@ class Workspace(IdMixin, TimestampMixin, Base):
         Text, nullable=False, default="violet", server_default="violet"
     )
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_error_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    last_error = sealed(WORKSPACE_LAST_ERROR, column="last_error_enc", owner="id")
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Which of the user's connected inboxes it reads; it stays set while that inbox is
     # disconnected (syncing pauses until the user connects it again).
     mail_provider: Mapped[MailProvider | None] = mapped_column(MAIL_PROVIDER_ENUM, nullable=True)

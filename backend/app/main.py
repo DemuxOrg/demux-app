@@ -6,14 +6,11 @@ mounting all routers under `/api/v1`. OpenAPI docs live at `/api/docs` and
 `/api/openapi.json`. Run with `make backend` (uvicorn app.main:app).
 """
 
-import logging
-
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.routes import admin, auth, billing, health, workspaces
-from app.auth.session import secret_fingerprint
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
@@ -21,10 +18,6 @@ from app.core.logging import RequestIdMiddleware, setup_logging
 
 def create_app() -> FastAPI:
     setup_logging(settings.ENV, settings.LOG_LEVEL)
-    settings.require_production_secrets()
-    # Compare with the frontend's "[auth] BETTER_AUTH_SECRET fingerprint" line: a
-    # mismatch makes the API refuse every session right after sign-in.
-    logging.getLogger(__name__).info("BETTER_AUTH_SECRET fingerprint %s", secret_fingerprint())
 
     app = FastAPI(
         title="Demux API",

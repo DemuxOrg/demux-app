@@ -6,8 +6,6 @@ data document (§2.1 of the build spec) and return the change rows to record.
 DB part: persist data + changes in one transaction, snapshots (keep 10), undo,
 processed messages. Every function that takes a `user_id` scopes through
 `workspaces.user_id`; the worker-side helpers take a workspace id it already owns.
-Data, changes and snapshots are encrypted with the workspace's key (app/core/crypto.py):
-the Core statements here seal their values themselves.
 """
 
 import copy
@@ -22,19 +20,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError
-from app.models.run import (
-    CHANGE_AFTER,
-    CHANGE_BEFORE,
-    CHANGE_RECORD_ID,
-    CHANGE_RECORD_TYPE,
-    Change,
-    ProcessedMessage,
-    Run,
-    RunKind,
-    RunStatus,
-    Snapshot,
-)
-from app.models.workspace import WORKSPACE_DATA, Workspace, visible_record_count
+from app.models.run import Change, ProcessedMessage, Run, RunKind, RunStatus, Snapshot
+from app.models.workspace import Workspace
 
 MAX_TYPES = 5
 MAX_RECORDS = 500
@@ -237,11 +224,7 @@ async def persist_data(
     version = await session.scalar(
         update(Workspace)
         .where(Workspace.id == workspace_id)
-        .values(
-            data_enc=WORKSPACE_DATA.seal(data, workspace_id),
-            record_count=visible_record_count(data),
-            data_version=Workspace.data_version + 1,
-        )
+        .values(data=data, data_version=Workspace.data_version + 1)
         .returning(Workspace.data_version)
     )
     if changes:
@@ -251,11 +234,11 @@ async def persist_data(
                 {
                     "workspace_id": workspace_id,
                     "run_id": run_id,
-                    "record_type_enc": CHANGE_RECORD_TYPE.seal(c.record_type, workspace_id),
-                    "record_id_enc": CHANGE_RECORD_ID.seal(c.record_id, workspace_id),
+                    "record_type": c.record_type,
+                    "record_id": c.record_id,
                     "op": c.op,
-                    "before_enc": CHANGE_BEFORE.seal(c.before, workspace_id),
-                    "after_enc": CHANGE_AFTER.seal(c.after, workspace_id),
+                    "before": c.before,
+                    "after": c.after,
                     "source_message_ids": c.source_message_ids,
                 }
                 for c in changes

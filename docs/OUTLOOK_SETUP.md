@@ -13,7 +13,7 @@ It takes about 10 minutes. Register the app with the Microsoft account that will
 ## How it fits together
 
 - Inboxes belong to the account: a user connects Gmail, Outlook or both, one of each (`mail_connections` table). Every workspace reads **one** of them (`workspaces.mail_provider`); with both connected, the create page asks which.
-- The backend owns the OAuth flow, the same way it does for Gmail. The browser goes to `/api/v1/auth/microsoft/login`, Microsoft sends it back to `/api/v1/auth/microsoft/callback`, and the tokens are stored encrypted with the user's key (AES-256-GCM, `docs/DATA_SECURITY.md`). The frontend never sees them.
+- The backend owns the OAuth flow, the same way it does for Gmail. The browser goes to `/api/v1/auth/microsoft/login`, Microsoft sends it back to `/api/v1/auth/microsoft/callback`, and the tokens are stored Fernet-encrypted. The frontend never sees them.
 - Scopes: `Mail.Read` (read mail, never send or change it), `User.Read` (the mailbox address), `offline_access` (a refresh token, so syncing keeps working), plus `openid email profile`.
 - The agent keeps writing Gmail-style searches. `backend/app/mail/kql.py` translates them into Graph's KQL `$search`, and `backend/app/mail/outlook.py` reads the conversations.
 

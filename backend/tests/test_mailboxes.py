@@ -14,6 +14,7 @@ import pytest
 
 from app.api.routes.auth import NEXT_COOKIE, WORKSPACE_COOKIE
 from app.auth import google, microsoft
+from app.auth.crypto import decrypt, encrypt
 from app.auth.oauth import Identity, TokenSet
 from app.auth.session import STATE_COOKIE, make_state
 from app.auth.tokens import ConnectionTokenProvider
@@ -159,7 +160,7 @@ async def test_outlook_connects_to_the_account(client, session, monkeypatch, out
     detail = (await client.get(f"{URL}/{ws['id']}")).json()
     assert detail["mail_provider"] == "outlook" and detail["mailbox"]["id"] == box["id"]
     conn = await session.get(MailConnection, box["id"])
-    assert conn.refresh_token == "ref"
+    assert decrypt(conn.refresh_token_enc) == "ref"
     [box] = (await client.get("/api/v1/me")).json()["mailboxes"]
     assert box["workspace_names"] == [ws["name"]]
 
@@ -199,8 +200,8 @@ async def test_same_account_again_without_refresh_token_keeps_the_stored_one(ses
         Identity(old.account_id, old.email, ""),
         TokenSet("new-access", None, LATER),
     )
-    assert conn.id == old.id and conn.refresh_token == "test-refresh-token"
-    assert conn.access_token == "new-access"
+    assert conn.id == old.id and decrypt(conn.refresh_token_enc) == "test-refresh-token"
+    assert decrypt(conn.access_token_enc) == "new-access"
 
 
 async def test_a_new_inbox_needs_a_refresh_token(session, dev_user):
@@ -345,7 +346,7 @@ async def test_reconnect_must_be_the_same_account_while_a_workspace_reads_it(
     location = await _callback(client, "google", workspace=ws["id"], next_="workspace")
     assert location.endswith(f"/workspaces/{ws['id']}?mail=connected&provider=gmail")
     await session.refresh(conn)
-    assert conn.needs_reconnect is False and conn.refresh_token == "fresh"
+    assert conn.needs_reconnect is False and decrypt(conn.refresh_token_enc) == "fresh"
 
 
 async def test_an_inbox_no_workspace_reads_can_switch_account(session, dev_user):
@@ -358,7 +359,7 @@ async def test_an_inbox_no_workspace_reads_can_switch_account(session, dev_user)
         TokenSet("a", "r2", LATER),
     )
     assert conn.id == old.id and (conn.account_id, conn.email) == ("g-2", "new@gmail.com")
-    assert conn.refresh_token == "r2"
+    assert decrypt(conn.refresh_token_enc) == "r2"
 
 
 async def test_returning_to_another_users_workspace_is_refused(
@@ -398,8 +399,8 @@ async def test_a_workspace_without_inbox_reads_the_sample_in_dev(
 
 async def _expired(session, user_id, provider) -> MailConnection:
     conn = await add_mailbox(session, user_id, provider)
-    conn.access_token = "old"
-    conn.refresh_token = "ref-1"
+    conn.access_token_enc = encrypt("old")
+    conn.refresh_token_enc = encrypt("ref-1")
     conn.token_expires_at = datetime.now(UTC) - timedelta(minutes=1)
     await session.flush()
     return conn
@@ -418,7 +419,7 @@ async def test_outlook_refresh_replaces_the_refresh_token(
     monkeypatch.setattr(microsoft, "refresh_access_token", refresh)
     assert await ConnectionTokenProvider(session_factory, conn.id).get() == "acc-2"
     await session.refresh(conn)
-    assert seen == ["ref-1"] and conn.refresh_token == "ref-2"
+    assert seen == ["ref-1"] and decrypt(conn.refresh_token_enc) == "ref-2"
 
 
 @pytest.mark.parametrize("provider", [MailProvider.GMAIL, MailProvider.OUTLOOK])
@@ -515,7 +516,7 @@ async def test_runs_sharing_an_inbox_refresh_its_token_once(
     """Two workspaces' runs hold the same expired token: after a 401 each forces a
     refresh, but the second finds the token the first stored and uses it."""
     conn = await _expired(session, dev_user.id, MailProvider.OUTLOOK)
-    conn.access_token = "old"
+    conn.access_token_enc = encrypt("old")
     conn.token_expires_at = LATER
     await session.flush()
     calls = []
