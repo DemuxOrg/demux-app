@@ -214,6 +214,21 @@ async def test_a_query_graph_rejects_is_a_mailbox_error():
     with pytest.raises(MailboxError) as info:
         await box.search_ids("invoice")
     assert not isinstance(info.value, ReconnectRequired)
+    # Stored on the failed run and shown in /admin: endpoint, status and Graph's code.
+    assert str(info.value) == "Outlook rejected the request (messages, HTTP 400 BadRequest)"
+
+
+async def test_throttling_that_never_ends_names_the_last_answer():
+    def throttled(request):
+        if request.url.path.startswith("/v1.0/me/mailFolders/"):
+            return httpx.Response(200, json={"id": "F"})
+        error = {"code": "ApplicationThrottled", "message": "for secret@x.example"}
+        return httpx.Response(429, headers={"Retry-After": "0"}, json={"error": error})
+
+    box = OutlookMailbox(Tokens(), transport=httpx.MockTransport(throttled))
+    with pytest.raises(MailboxError) as info:
+        await box.search_ids("invoice")
+    assert str(info.value) == "Outlook kept failing (messages, HTTP 429 ApplicationThrottled)"
 
 
 async def test_count_received_leaves_out_sent_drafts_and_junk():

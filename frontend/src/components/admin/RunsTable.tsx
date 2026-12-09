@@ -1,10 +1,14 @@
 "use client";
 
-/** A workspace's runs and the edit-chat messages that triggered some of them. */
+/**
+ * A workspace's runs and the edit-chat messages that triggered some of them. Each run
+ * links to its page (/admin/runs/[id]); a failed one shows why (theme.md §7.14).
+ */
+import Link from "next/link";
 import type { AdminRun, AdminWorkspace } from "@/lib/api";
 import { Empty, Pill, dateTime, duration, num, statusTone, usd } from "./ui";
 
-const KIND: Record<string, string> = {
+export const KIND: Record<string, string> = {
   build: "Build",
   sync: "Sync",
   edit: "Edit",
@@ -43,10 +47,15 @@ export function RunsTable({ runs }: { runs: AdminRun[] }) {
         <tbody>
           {runs.map((r) => (
             <tr key={r.id} className="h-11 border-t border-line-soft">
-              <td className="pr-4 font-medium text-ink">
-                {KIND[r.kind] ?? r.kind}
-              </td>
               <td className="pr-4">
+                <Link
+                  href={`/admin/runs/${r.id}`}
+                  className="font-medium text-ink hover:text-violet-ink hover:underline"
+                >
+                  {KIND[r.kind] ?? r.kind}
+                </Link>
+              </td>
+              <td className="py-2 pr-4">
                 <span className="inline-flex items-center gap-2">
                   <Pill tone={statusTone(r.status)}>{r.status}</Pill>
                   {r.error_code && (
@@ -55,6 +64,14 @@ export function RunsTable({ runs }: { runs: AdminRun[] }) {
                     </span>
                   )}
                 </span>
+                {r.error_detail && (
+                  <span
+                    className="mt-1 line-clamp-2 block max-w-[380px] text-[13px] text-ink-3"
+                    title={r.error_detail}
+                  >
+                    {r.error_detail}
+                  </span>
+                )}
               </td>
               <td className="pr-4 text-ink-2">{dateTime(r.created_at)}</td>
               <td className="tabular pr-4 text-right text-ink-2">

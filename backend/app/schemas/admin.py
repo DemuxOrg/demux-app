@@ -1,9 +1,10 @@
 """Response shapes for `/api/v1/admin`.
 
 Privacy: every field here is an id, a count, tokens, a cost, a status, a date, or text
-the user typed (workspace prompt, edit messages). `tests/test_admin.py` keeps an
-allowlist of these field names: adding one fails the test until it is reviewed there.
-Never add email content, subjects, senders, record values, the guide or app HTML.
+the user typed (workspace prompt, edit messages). A run also has the worker's own error
+wording and its progress labels (see `app/services/admin.py`). `tests/test_admin.py`
+keeps an allowlist of these field names: adding one fails the test until it is reviewed
+there. Never add email content, subjects, senders, record values, the guide or app HTML.
 """
 
 import uuid
@@ -94,6 +95,47 @@ class AdminRun(_Out):
     output_tokens: int
     cost_usd: float
     error_code: str | None
+    # Why it failed, in the worker's own words ("Gmail could not be read: Gmail rejected
+    # the request (threads, HTTP 400 invalidArgument)"). None for a build's "can't build"
+    # reason, which is drawn from the inbox.
+    error_detail: str | None
+
+
+class AdminTimelineEntry(_Out):
+    """One progress step of a run, as the agent labelled it for the user."""
+
+    at: datetime
+    phase: str | None
+    tool: str | None
+    label: str  # counts, record type names and fixed wording ("Saved 3 invoice records")
+    done: int | None
+    total: int | None
+
+
+class AdminLLMCall(_Out):
+    created_at: datetime
+    phase: str
+    model: str
+    provider: str
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    latency_ms: int
+    status: str  # ok | error
+    error_code: str | None
+
+
+class AdminRunDetail(AdminRun):
+    started_at: datetime | None
+    finished_at: datetime | None
+    workspace_id: uuid.UUID
+    workspace_name: str
+    user_id: uuid.UUID
+    owner_email: str
+    text: str | None  # an edit run: what the user typed in the edit chat
+    timeline: list[AdminTimelineEntry]
+    llm_calls: list[AdminLLMCall]
 
 
 class AdminEdit(_Out):

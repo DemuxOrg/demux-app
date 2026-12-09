@@ -482,6 +482,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Detail
+         * @description One run step by step: its timeline, its model calls and why it failed.
+         */
+        get: operations["run_detail_api_v1_admin_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/demo": {
         parameters: {
             query?: never;
@@ -821,6 +841,34 @@ export interface components {
             /** Expires At */
             expires_at?: string | null;
         };
+        /** AdminLLMCall */
+        AdminLLMCall: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Phase */
+            phase: string;
+            /** Model */
+            model: string;
+            /** Provider */
+            provider: string;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Cached Input Tokens */
+            cached_input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Cost Usd */
+            cost_usd: number;
+            /** Latency Ms */
+            latency_ms: number;
+            /** Status */
+            status: string;
+            /** Error Code */
+            error_code: string | null;
+        };
         /** AdminOverview */
         AdminOverview: {
             /** Days */
@@ -896,6 +944,82 @@ export interface components {
             cost_usd: number;
             /** Error Code */
             error_code: string | null;
+            /** Error Detail */
+            error_detail: string | null;
+        };
+        /** AdminRunDetail */
+        AdminRunDetail: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration S */
+            duration_s: number | null;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Cost Usd */
+            cost_usd: number;
+            /** Error Code */
+            error_code: string | null;
+            /** Error Detail */
+            error_detail: string | null;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+            /** Workspace Name */
+            workspace_name: string;
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+            /** Owner Email */
+            owner_email: string;
+            /** Text */
+            text: string | null;
+            /** Timeline */
+            timeline: components["schemas"]["AdminTimelineEntry"][];
+            /** Llm Calls */
+            llm_calls: components["schemas"]["AdminLLMCall"][];
+        };
+        /**
+         * AdminTimelineEntry
+         * @description One progress step of a run, as the agent labelled it for the user.
+         */
+        AdminTimelineEntry: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Phase */
+            phase: string | null;
+            /** Tool */
+            tool: string | null;
+            /** Label */
+            label: string;
+            /** Done */
+            done: number | null;
+            /** Total */
+            total: number | null;
         };
         /** AdminUserDetail */
         AdminUserDetail: {
@@ -2733,6 +2857,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminWorkspaceDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_detail_api_v1_admin_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminRunDetail"];
                 };
             };
             /** @description Validation Error */

@@ -22,7 +22,11 @@ const TABS = [
 ];
 
 function activeTab(path: string): string {
-  if (path.startsWith("/admin/users") || path.startsWith("/admin/workspaces"))
+  if (
+    path.startsWith("/admin/users") ||
+    path.startsWith("/admin/workspaces") ||
+    path.startsWith("/admin/runs")
+  )
     return "/admin/users";
   if (path.startsWith("/admin/access")) return "/admin/access";
   if (path.startsWith("/admin/demo")) return "/admin/demo";

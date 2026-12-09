@@ -4,6 +4,9 @@ Privacy (Google's Gmail user-data policy): these queries read ids, counts, token
 costs, statuses, dates, and the text users typed (workspace prompts, edit-chat
 messages). They never select email content, subjects, senders, record values
 (`workspaces.data`), the guide, app HTML, or run summaries (written from emails).
+A run page also shows the worker's own error wording (`error_detail`) and the run's
+progress labels (`timeline`), which the agent writes for the user from counts, record
+type names and fixed wording; never the rest of a progress event.
 
 Days are UTC. A range of N days ends today and includes it. Costs come from
 `llm_calls` (they survive deleted workspaces); activity counts come from `runs`.
@@ -35,6 +38,7 @@ RUNS_PER_WORKSPACE = 50
 # Prefixes the worker puts on run errors (app/worker.py); anything else is shown as a code.
 ERROR_CODES = (
     "reconnect_required",
+    "mail_not_connected",
     "budget_exceeded",
     "llm_error",
     "agent_stuck",
@@ -76,6 +80,20 @@ def error_code(run: Run) -> str | None:
         return "interrupted"
     # The design phase's "can't build" reason is free text drawn from the inbox: not shown.
     return "cannot_build" if run.kind == RunKind.BUILD else "error"
+
+
+def error_detail(run: Run) -> str | None:
+    """Why a run failed, in the worker's own words: fixed sentences, HTTP statuses,
+    provider reason codes, endpoint and exception type names (app/worker.py,
+    app/mail/base.py). None for a "can't build" reason (free text drawn from the inbox)
+    and for any text the worker did not write."""
+    code = error_code(run)
+    text = (run.error or "").strip()
+    if code == "interrupted":
+        return text
+    if code not in ERROR_CODES:
+        return None
+    return text.split(":", 1)[1].strip() or None
 
 
 def duration_s(run: Run) -> float | None:
@@ -402,6 +420,7 @@ class RunRow:
     output_tokens: int
     cost_usd: float
     error_code: str | None
+    error_detail: str | None
 
 
 @dataclass
@@ -442,6 +461,7 @@ def _run_row(r: Run) -> RunRow:
         output_tokens=r.output_tokens,
         cost_usd=_f(r.cost_usd),
         error_code=error_code(r),
+        error_detail=error_detail(r),
     )
 
 
@@ -657,6 +677,149 @@ async def workspace_detail(
     )
     daily = [(d, *cost.get(d, (0.0, 0, 0)), int(emails.get(d, 0))) for d in span]
     return WorkspaceDetail(workspace=row, owner_email=owner or "", days=days, daily=daily)
+
+
+# ------------------------------------------------------------------ one run (/admin/runs)
+
+
+@dataclass
+class TimelineEntry:
+    at: datetime
+    phase: str | None
+    tool: str | None
+    label: str
+    done: int | None  # threads read so far (builds and syncs), when the step counts them
+    total: int | None
+
+
+@dataclass
+class CallRow:
+    created_at: datetime
+    phase: str
+    model: str
+    provider: str
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    latency_ms: int
+    status: str
+    error_code: str | None
+
+
+@dataclass
+class RunDetail:
+    run: RunRow
+    started_at: datetime | None
+    finished_at: datetime | None
+    workspace_id: uuid.UUID
+    workspace_name: str
+    user_id: uuid.UUID
+    owner_email: str
+    text: str | None  # an edit run: what the user typed
+    timeline: list[TimelineEntry]
+    llm_calls: list[CallRow]
+
+
+def _count(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _short(v: Any, n: int) -> str | None:
+    return v[:n] if isinstance(v, str) else None
+
+
+def timeline(events: Any) -> list[TimelineEntry]:
+    """A run's progress events as admin may show them: when, the phase, the tool and the
+    label the agent wrote for the user (app/agent/tools.py: counts, record type names,
+    fixed wording). Any other key an event carries is left out."""
+    out = []
+    for e in events if isinstance(events, list) else []:
+        if not isinstance(e, dict):
+            continue
+        t, label = e.get("t"), e.get("label")
+        if isinstance(t, bool) or not isinstance(t, int | float) or not isinstance(label, str):
+            continue
+        out.append(
+            TimelineEntry(
+                at=datetime.fromtimestamp(t, UTC),
+                phase=_short(e.get("phase"), 20),
+                tool=_short(e.get("tool"), 40),
+                label=label[:300],
+                done=_count(e.get("done")),
+                total=_count(e.get("total")),
+            )
+        )
+    return out
+
+
+async def run_detail(session: AsyncSession, run_id: uuid.UUID) -> RunDetail | None:
+    """One run, step by step: its timeline, every model call it made and why it failed.
+    Never its summary or input (an edit's typed text excepted)."""
+    run = await session.scalar(
+        select(Run)
+        .options(
+            load_only(
+                Run.id,
+                Run.workspace_id,
+                Run.kind,
+                Run.status,
+                Run.events,
+                Run.error,
+                Run.input_tokens,
+                Run.output_tokens,
+                Run.cost_usd,
+                Run.created_at,
+                Run.started_at,
+                Run.finished_at,
+            )
+        )
+        .where(Run.id == run_id)
+        .execution_options(populate_existing=True)  # a run the session saw may be stale
+    )
+    if run is None:
+        return None
+    text = None
+    if run.kind == RunKind.EDIT:
+        typed = await session.scalar(select(Run.input["text"].astext).where(Run.id == run_id))
+        text = typed if isinstance(typed, str) else None
+    ws = (
+        await session.execute(
+            select(Workspace.name, Workspace.user_id, User.email)
+            .join(User, User.id == Workspace.user_id)
+            .where(Workspace.id == run.workspace_id)
+        )
+    ).one()
+    calls = await session.scalars(
+        select(LLMCall).where(LLMCall.run_id == run_id).order_by(LLMCall.created_at)
+    )
+    return RunDetail(
+        run=_run_row(run),
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        workspace_id=run.workspace_id,
+        workspace_name=ws.name,
+        user_id=ws.user_id,
+        owner_email=ws.email,
+        text=text,
+        timeline=timeline(run.events),
+        llm_calls=[
+            CallRow(
+                created_at=c.created_at,
+                phase=c.phase,
+                model=c.model,
+                provider=c.provider,
+                input_tokens=c.input_tokens,
+                cached_input_tokens=c.cached_input_tokens,
+                output_tokens=c.output_tokens,
+                cost_usd=_f(c.cost_usd),
+                latency_ms=c.latency_ms,
+                status=c.status,
+                error_code=c.error_code,
+            )
+            for c in calls
+        ],
+    )
 
 
 # ------------------------------------------------------------------ access (/admin/access)
