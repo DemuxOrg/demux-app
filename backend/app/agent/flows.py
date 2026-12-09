@@ -18,7 +18,7 @@ from app.agent.designer import Designer, designer_from_settings
 from app.agent.llm import ChatModel, LLMError
 from app.agent.look import LOOK_DECIDE
 from app.agent.loop import PhaseFailed, run_agent
-from app.agent.tools import tools_for, wait_until
+from app.agent.tools import plural, tools_for, wait_until
 from app.mail.base import MailboxError, ReconnectRequired, Thread
 from app.mail.clean import clean_message
 
@@ -394,10 +394,12 @@ async def sync(ctx: RunContext, cfg: FlowConfig) -> str:
         else ctx.window_start
     )
     after = max(after, ctx.window_start)
+    await _event(ctx, "process", f"Searching for new emails ({plural(len(queries), 'search')})")
     threads = await collect_threads(ctx, queries, after, ctx.max_build_threads)
     processed = await ctx.persister.processed_ids()
     new_ids = {m.message_id for t in threads for m in t.messages if m.message_id not in processed}
     if not new_ids:
+        await _event(ctx, "process", "No new emails")
         ctx.state.last_synced_at = ctx.now
         await ctx.persister.save_synced(ctx.state)
         return "No new emails"

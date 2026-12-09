@@ -56,6 +56,12 @@ ALLOWED_FIELDS = {
     "user_id", "prompt", "status", "last_synced_at", "record_count", "emails_per_day", "runs",
     "kind", "duration_s", "error_code", "run_id", "text", "workspace", "owner_email",
     "daily", "emails",
+    # one run step by step: the worker's own error wording (fixed sentences, HTTP
+    # statuses, provider reason codes; never a "can't build" reason), the progress labels
+    # the agent writes for the user (counts, record type names, fixed wording; never the
+    # rest of an event), and each model call's tokens, cost, latency and status
+    "error_detail", "workspace_id", "workspace_name", "timeline", "at", "phase", "tool",
+    "done", "llm_calls", "provider", "cached_input_tokens", "latency_ms",
     # demo inbox (synthetic data written by admins; `error` is our own failure message)
     "configured", "inbox_email", "model", "seeds", "thread_count", "threads_created",
     "messages_created", "error", "finished_at", "removed",
@@ -101,6 +107,7 @@ def admin_paths() -> list[tuple[str, str]]:
             concrete = concrete.replace("{workspace_id}", str(uuid.uuid4()))
             concrete = concrete.replace("{eval_id}", str(uuid.uuid4()))
             concrete = concrete.replace("{grant_id}", str(uuid.uuid4()))
+            concrete = concrete.replace("{run_id}", str(uuid.uuid4()))
             out += [(method.upper(), concrete) for method in ops]
     return out
 
@@ -292,6 +299,17 @@ async def test_admin_responses_never_contain_inbox_content(client, session, admi
                 kind=RunKind.SYNC,
                 status=RunStatus.DONE,
                 summary=f"Added {SECRET}",
+                input={"note": SECRET},
+                events=[
+                    {
+                        "t": time.time(),
+                        "phase": "process",
+                        "tool": None,
+                        "label": "1 new email in 1 thread",
+                        "detail": SECRET,
+                    },
+                    {"t": time.time(), "label": None, "detail": SECRET},
+                ],  # fmt: skip
             ),
             Run(
                 workspace_id=ws.id,
@@ -327,6 +345,118 @@ async def test_admin_responses_never_contain_inbox_content(client, session, admi
     assert detail["record_count"] == 2 and detail["emails_processed"] == 1
     assert [e["text"] for e in detail["edits"]] == ["add a column for the courier"]
     assert {r["error_code"] for r in detail["runs"]} == {None, "cannot_build"}
+    assert {r["error_detail"] for r in detail["runs"]} == {None}
+
+    pages = {}
+    for run in detail["runs"]:
+        r = await client.get(f"/api/v1/admin/runs/{run['id']}")
+        assert r.status_code == 200, r.text
+        assert SECRET not in r.text
+        assert _keys(r.json()) <= ALLOWED_FIELDS, _keys(r.json()) - ALLOWED_FIELDS
+        pages[run["kind"]] = r.json()
+    assert [e["label"] for e in pages["sync"]["timeline"]] == ["1 new email in 1 thread"]
+    assert pages["sync"]["text"] is None
+    assert pages["edit"]["text"] == "add a column for the courier"
+    assert pages["build"]["error_code"] == "cannot_build"
+    assert pages["build"]["error_detail"] is None
+
+
+async def test_run_page_says_why_a_run_failed(client, session, admin_env, dev_user):
+    ws = Workspace(user_id=dev_user.id, name="Orders", prompt="track my orders")
+    session.add(ws)
+    await session.flush()
+    errors = {
+        "mail_error: Gmail could not be read: Gmail rejected the request "
+        "(threads, HTTP 400 invalidArgument).": (
+            "mail_error",
+            "Gmail could not be read: Gmail rejected the request "
+            "(threads, HTTP 400 invalidArgument).",
+        ),
+        "reconnect_required: Gmail access expired. Reconnect Gmail.": (
+            "reconnect_required",
+            "Gmail access expired. Reconnect Gmail.",
+        ),
+        "mail_not_connected: Gmail is disconnected. Connect Gmail.": (
+            "mail_not_connected",
+            "Gmail is disconnected. Connect Gmail.",
+        ),
+        "internal_error: InvalidToken": ("internal_error", "InvalidToken"),
+        "Interrupted (worker restarted).": ("interrupted", "Interrupted (worker restarted)."),
+        f"something new: {SECRET}": ("error", None),
+    }
+    ids = {}
+    for error in errors:
+        run = Run(workspace_id=ws.id, kind=RunKind.SYNC, status=RunStatus.FAILED, error=error)
+        session.add(run)
+        await session.flush()
+        ids[error] = run.id
+    session.add(
+        LLMCall(
+            run_id=ids["internal_error: InvalidToken"],
+            workspace_id=ws.id,
+            user_id=dev_user.id,
+            phase="batch",
+            model="Qwen/Qwen3.8-27B:nebius",
+            provider="nebius",
+            input_tokens=1200,
+            cached_input_tokens=200,
+            output_tokens=300,
+            input_price=Decimal("0.45"),
+            cached_input_price=Decimal("0.45"),
+            output_price=Decimal("3"),
+            cost_usd=Decimal("0.00144"),
+            latency_ms=900,
+            status="error",
+            error_code="http_503",
+        )
+    )
+    await session.flush()
+
+    for error, (code, why) in errors.items():
+        r = await client.get(f"/api/v1/admin/runs/{ids[error]}")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["error_code"], body["error_detail"]) == (code, why), error
+        assert body["workspace_name"] == "Orders" and body["owner_email"] == dev_user.email
+        assert SECRET not in r.text
+    # The runs table shows the same reason.
+    r = await client.get(f"/api/v1/admin/users/{dev_user.id}")
+    shown = {x["error_detail"] for x in r.json()["workspaces"][0]["runs"]}
+    assert shown == {why for _, why in errors.values()}
+
+    calls = await client.get(f"/api/v1/admin/runs/{ids['internal_error: InvalidToken']}")
+    [call] = calls.json()["llm_calls"]
+    assert (call["phase"], call["status"], call["error_code"]) == ("batch", "error", "http_503")
+    assert (call["cached_input_tokens"], call["latency_ms"]) == (200, 900)
+
+
+async def test_run_page_of_a_real_build(client, session, session_factory, admin_env, dev_user):
+    box = FakeMailbox.from_file(SMALL_MAILBOX, now=dt("2026-10-16T00:00:00Z"))
+    await create_workspace(session, dev_user.id, "track orders")
+    run = await runs.claim_next(session)
+    await session.commit()
+    llm = build_llm()
+    await execute_run(
+        run.id,
+        llm=llm,
+        mailbox_factory=lambda _uid: box,
+        session_factory=session_factory,
+        now=dt("2026-10-16T00:00:00Z"),
+    )
+    r = await client.get(f"/api/v1/admin/runs/{run.id}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "done" and body["error_detail"] is None
+    assert len(body["llm_calls"]) == len(llm.calls)
+    labels = [e["label"] for e in body["timeline"]]
+    assert "Understanding your request" in labels and "Interface ready" in labels
+    ats = [e["at"] for e in body["timeline"]]
+    assert ats == sorted(ats)
+
+
+async def test_unknown_run_is_404(client, admin_env):
+    r = await client.get(f"/api/v1/admin/runs/{uuid.uuid4()}")
+    assert r.status_code == 404
 
 
 # ------------------------------------------------------------------ stats

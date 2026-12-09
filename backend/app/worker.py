@@ -146,7 +146,7 @@ async def execute_run(
                 "agent_stuck: The agent could not finish this step. Try again, or rephrase.",
             )
         except MailboxError as e:
-            status, error = RunStatus.FAILED, f"mail_error: {label} could not be read ({e})."
+            status, error = RunStatus.FAILED, f"mail_error: {label} could not be read: {e}."
         except Exception as e:  # noqa: BLE001 - the worker must survive any run
             logger.exception("run %s crashed", run_id)
             status, error = RunStatus.FAILED, f"internal_error: {type(e).__name__}"

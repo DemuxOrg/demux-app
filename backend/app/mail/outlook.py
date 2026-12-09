@@ -45,6 +45,7 @@ from app.mail.base import (
     ReconnectRequired,
     Thread,
     ThreadSummary,
+    failure,
 )
 from app.mail.clean import html_to_text
 from app.mail.kql import search_param, to_kql
@@ -132,6 +133,8 @@ class OutlookMailbox:
 
     async def _request(self, url: str, params: dict[str, Any] | None) -> Any:
         refresh = False
+        endpoint = _endpoint(url)
+        last = "no answer"
         for attempt in range(4):
             token = await self._tokens.get(force_refresh=refresh)
             try:
@@ -142,7 +145,9 @@ class OutlookMailbox:
                 )
             except httpx.TransportError as e:
                 if attempt == 3:
-                    raise MailboxError("Outlook is unreachable") from e
+                    raise MailboxError(
+                        f"Outlook is unreachable ({endpoint}, {type(e).__name__})"
+                    ) from e
                 await asyncio.sleep(1 + attempt)
                 continue
             if resp.status_code == 401:
@@ -151,6 +156,7 @@ class OutlookMailbox:
                 refresh = True
                 continue
             if resp.status_code in (429, 500, 502, 503, 504):
+                last = failure(resp.status_code, _graph_code(resp))
                 await asyncio.sleep(_retry_after(resp, attempt))
                 continue
             if resp.status_code == 403:
@@ -160,15 +166,11 @@ class OutlookMailbox:
             if resp.status_code >= 400:
                 # e.g. a search Graph cannot parse: the caller reports it to the agent
                 # instead of failing the whole run.
-                logger.info(
-                    "outlook request rejected %s status=%s code=%s",
-                    _endpoint(url),
-                    resp.status_code,
-                    _graph_code(resp),
-                )
-                raise MailboxError(f"Outlook rejected the request (HTTP {resp.status_code})")
+                reason = failure(resp.status_code, _graph_code(resp))
+                logger.info("outlook request rejected %s (%s)", endpoint, reason)
+                raise MailboxError(f"Outlook rejected the request ({endpoint}, {reason})")
             return resp.json()
-        raise MailboxError(f"Outlook request failed ({_endpoint(url)})")
+        raise MailboxError(f"Outlook kept failing ({endpoint}, {last})")
 
     async def _folder_ids(self) -> dict[str, str]:
         """Well-known folder name → id, read once per mailbox (missing ones are skipped)."""

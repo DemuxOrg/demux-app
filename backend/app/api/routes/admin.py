@@ -1,6 +1,6 @@
-"""`/api/v1/admin`: usage, costs, the demo inbox, access (free-access grants, Stripe
-customers), extra new workspaces for a user this month, and agent evals, for Demux
-staff only.
+"""`/api/v1/admin`: usage, costs, one run step by step, the demo inbox, access
+(free-access grants, Stripe customers), extra new workspaces for a user this month, and
+agent evals, for Demux staff only.
 
 Every route depends on `get_admin_user` (router level): 401 without a session, the same
 404 as an unknown URL for anyone who is not an admin, and one `admin_audit` row per
@@ -27,7 +27,10 @@ from app.schemas.admin import (
     AdminCustomer,
     AdminGrant,
     AdminGrantCreate,
+    AdminLLMCall,
     AdminOverview,
+    AdminRunDetail,
+    AdminTimelineEntry,
     AdminUserDetail,
     AdminUserRow,
     AdminWorkspace,
@@ -150,6 +153,26 @@ async def workspace_detail(
             DailyWorkspaceUsage(date=day, cost_usd=c, input_tokens=i, output_tokens=o, emails=e)
             for day, c, i, o, e in d.daily
         ],
+    )
+
+
+@router.get("/runs/{run_id}", response_model=AdminRunDetail)
+async def run_detail(run_id: uuid.UUID, session: SessionDep) -> AdminRunDetail:
+    """One run step by step: its timeline, its model calls and why it failed."""
+    d = await service.run_detail(session, run_id)
+    if d is None:
+        raise NotFoundError("Run not found.")
+    return AdminRunDetail(
+        **vars(d.run),
+        started_at=d.started_at,
+        finished_at=d.finished_at,
+        workspace_id=d.workspace_id,
+        workspace_name=d.workspace_name,
+        user_id=d.user_id,
+        owner_email=d.owner_email,
+        text=d.text,
+        timeline=[AdminTimelineEntry.model_validate(e) for e in d.timeline],
+        llm_calls=[AdminLLMCall.model_validate(c) for c in d.llm_calls],
     )
 
 

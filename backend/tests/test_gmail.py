@@ -106,6 +106,51 @@ async def test_rejected_query_is_a_mailbox_error():
         await box.search("from:(", max_results=5)
 
 
+async def test_a_failure_says_why_without_quoting_gmail():
+    """The message is stored on the failed run and shown in /admin: the endpoint, the
+    status and Google's reason code, never Google's message (it can quote the query)."""
+
+    def rejected(request: httpx.Request) -> httpx.Response:
+        error = {
+            "code": 400,
+            "message": "Invalid query: from:secret@shop.example",
+            "errors": [{"reason": "invalidArgument", "message": "from:secret@shop.example"}],
+            "status": "INVALID_ARGUMENT",
+        }
+        return httpx.Response(400, json={"error": error})
+
+    box = GmailMailbox(Tokens(), transport=httpx.MockTransport(rejected))
+    with pytest.raises(MailboxError) as info:
+        await box.search_ids("from:secret@shop.example", max_results=5)
+    assert str(info.value) == "Gmail rejected the request (threads, HTTP 400 invalidArgument)"
+
+
+async def test_a_reason_that_is_not_a_code_is_dropped():
+    def rejected(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"status": "no such thing: secret@x.example"}})
+
+    box = GmailMailbox(Tokens(), transport=httpx.MockTransport(rejected))
+    with pytest.raises(MailboxError) as info:
+        await box.search_ids("anything", max_results=5)
+    assert str(info.value) == "Gmail rejected the request (threads, HTTP 400)"
+
+
+async def test_rate_limiting_that_never_ends_names_the_last_answer(monkeypatch):
+    async def no_wait(_s):
+        return None
+
+    monkeypatch.setattr("app.mail.gmail.asyncio.sleep", no_wait)
+
+    def limited(request: httpx.Request) -> httpx.Response:
+        error = {"code": 429, "errors": [{"reason": "rateLimitExceeded"}]}
+        return httpx.Response(429, json={"error": error})
+
+    box = GmailMailbox(Tokens(), transport=httpx.MockTransport(limited))
+    with pytest.raises(MailboxError) as info:
+        await box.search_ids("anything", max_results=5)
+    assert str(info.value) == "Gmail kept failing (threads, HTTP 429 rateLimitExceeded)"
+
+
 async def test_search_ids_any_is_one_combined_search():
     """A build ranks the union of its queries in one Gmail search (newest first)."""
     seen: list = []

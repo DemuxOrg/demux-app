@@ -216,8 +216,12 @@ async def test_sync_with_nothing_new_makes_no_llm_call():
     state, p = await _built()
     ctx, _, _ = make("2026-10-17T00:00:00Z", state=state, persister=p)
     llm = ScriptedLLM([])
+    before = len(p.events)
     assert await flows.sync(ctx, cfg(llm)) == "No new emails"
     assert llm.calls == [] and state.last_synced_at == ctx.now
+    # The run page in /admin shows what the sync did.
+    labels = [e["label"] for e in p.events[before:]]
+    assert labels[0].startswith("Searching for new emails (") and labels[-1] == "No new emails"
 
 
 async def test_sync_processes_new_messages_once():

@@ -31,6 +31,7 @@ from app.mail.base import (
     ReconnectRequired,
     Thread,
     ThreadSummary,
+    failure,
 )
 from app.mail.clean import html_to_text
 
@@ -40,6 +41,17 @@ API = "https://gmail.googleapis.com/gmail/v1/users/me"
 SLOW_MS = 5000  # requests slower than this are logged (endpoint and time only)
 # Added messages with any of these labels are not new mail for the watch.
 NOT_NEW_LABELS = frozenset({"DRAFT", "SPAM", "TRASH", "CHAT"})
+
+
+def _reason(resp: httpx.Response) -> str | None:
+    """Google's reason for a failed request (`rateLimitExceeded`, `failedPrecondition`),
+    never its message."""
+    try:
+        error = resp.json().get("error") or {}
+        first = (error.get("errors") or [{}])[0]
+        return first.get("reason") or error.get("status")
+    except (ValueError, AttributeError, IndexError, TypeError):
+        return None
 
 
 class TokenProvider(Protocol):
@@ -122,6 +134,8 @@ class GmailMailbox:
                     logger.info("slow gmail request %s ms=%s", path.split("/")[1], ms)
 
     async def _request(self, path: str, params: dict[str, Any] | list[tuple[str, Any]]) -> Any:
+        endpoint = path.split("/")[1]  # `threads`, `history`: never an id
+        last = "no answer"
         for attempt in range(3):
             token = await self._tokens.get(force_refresh=attempt == 1)
             try:
@@ -130,7 +144,9 @@ class GmailMailbox:
                 )
             except httpx.TransportError as e:
                 if attempt == 2:
-                    raise MailboxError("Gmail is unreachable") from e
+                    raise MailboxError(
+                        f"Gmail is unreachable ({endpoint}, {type(e).__name__})"
+                    ) from e
                 await asyncio.sleep(1 + attempt)
                 continue
             if resp.status_code == 401:
@@ -140,19 +156,22 @@ class GmailMailbox:
             if resp.status_code == 404:
                 raise NotFound("not found")
             if resp.status_code in (429, 500, 502, 503, 504):
+                last = failure(resp.status_code, _reason(resp))
                 await asyncio.sleep(2 * (attempt + 1))
                 continue
             if resp.status_code == 403:
                 if "ratelimit" in resp.text.lower().replace("_", ""):
+                    last = failure(resp.status_code, _reason(resp))
                     await asyncio.sleep(2 * (attempt + 1))
                     continue
                 raise ReconnectRequired("gmail access denied (scope missing?)")
             if resp.status_code >= 400:
                 # e.g. 400 for a query Gmail cannot parse: the caller reports it to
                 # the agent instead of failing the whole run.
-                raise MailboxError(f"Gmail rejected the request (HTTP {resp.status_code})")
+                reason = failure(resp.status_code, _reason(resp))
+                raise MailboxError(f"Gmail rejected the request ({endpoint}, {reason})")
             return resp.json()
-        raise MailboxError(f"Gmail request failed ({path.split('/')[1]})")
+        raise MailboxError(f"Gmail kept failing ({endpoint}, {last})")
 
     async def search(
         self,

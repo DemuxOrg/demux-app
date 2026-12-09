@@ -5,6 +5,7 @@ thread. Implementations: `gmail.GmailMailbox` (real), `fake.FakeMailbox` (tests,
 eval scenarios), `fake.TimeBoxedMailbox` (replay).
 """
 
+import re
 from datetime import datetime
 from typing import Protocol
 
@@ -57,7 +58,24 @@ class WatchableMailbox(Protocol):
 
 
 class MailboxError(Exception):
-    """A mailbox call failed for a reason the agent cannot fix."""
+    """A mailbox call failed for a reason the agent cannot fix.
+
+    Its message is stored on a failed run and shown in /admin (`mail_error`): fixed
+    wording, the endpoint's resource name, HTTP statuses and provider reason codes only
+    (`failure`). Never ids, queries or anything read from the mailbox."""
+
+
+# A provider's error reason as a bare token (Google's `invalidArgument`, Graph's
+# `ErrorInvalidRequest`); anything else, such as a message that might quote a query, is
+# dropped.
+_REASON = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,63}")
+
+
+def failure(status: int, reason: object = None) -> str:
+    """`HTTP 429 rateLimitExceeded`: a failed response, safe to store and show."""
+    if isinstance(reason, str) and _REASON.fullmatch(reason):
+        return f"HTTP {status} {reason}"
+    return f"HTTP {status}"
 
 
 class NotFound(MailboxError):

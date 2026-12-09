@@ -73,7 +73,7 @@ class Tool:
         }
 
 
-def _plural(n: int, word: str) -> str:
+def plural(n: int, word: str) -> str:
     if n == 1:
         return f"{n} {word}"
     return f"{n} {word}{'es' if word.endswith(('s', 'sh', 'ch', 'x')) else 's'}"
@@ -221,7 +221,7 @@ async def _save_records(ctx: RunContext, args: dict[str, Any]) -> ToolOutput:
         parts.append(f"{created} new")
     if updated:
         parts.append(f"{updated} updated")
-    label = f"Saved {_plural(len(results), str(rtype) + ' record')}"
+    label = f"Saved {plural(len(results), str(rtype) + ' record')}"
     if parts:
         label += f" ({', '.join(parts)})"
     return ToolOutput({"results": results}, label)
@@ -239,7 +239,7 @@ async def _delete_records(ctx: RunContext, args: dict[str, Any]) -> ToolOutput:
     ctx.state.data = new
     ctx.data_changed = True
     await ctx.persister.save_data(ctx.state, changes)
-    return ToolOutput({"deleted": deleted}, f"Deleted {_plural(len(deleted), 'record')}")
+    return ToolOutput({"deleted": deleted}, f"Deleted {plural(len(deleted), 'record')}")
 
 
 # ------------------------------------------------------------------ guide / queries / app
@@ -335,7 +335,7 @@ async def _set_queries(ctx: RunContext, args: dict[str, Any]) -> ToolOutput:
                 else ""
             ),
         },
-        f"Watching {_plural(len(queries), 'search')} ({total} threads)",
+        f"Watching {plural(len(queries), 'search')} ({total} threads)",
     )
 
 
@@ -435,7 +435,7 @@ async def _ask_user(ctx: RunContext, args: dict[str, Any]) -> ToolOutput:
     await ctx.persister.set_setup("questions_state", "asking")
     await ctx.persister.add_event(
         {"t": time.time(), "phase": "design", "tool": "ask_user",
-         "label": f"Asked you {_plural(len(items), 'question')}"}
+         "label": f"Asked you {plural(len(items), 'question')}"}
     )  # fmt: skip
     return ToolOutput(
         {

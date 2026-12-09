@@ -40,6 +40,9 @@ export type AdminAllowance = S["AdminAllowance"];
 export type AdminWorkspace = S["AdminWorkspace"];
 export type AdminWorkspaceDetail = S["AdminWorkspaceDetail"];
 export type AdminRun = S["AdminRun"];
+export type AdminRunDetail = S["AdminRunDetail"];
+export type AdminTimelineEntry = S["AdminTimelineEntry"];
+export type AdminLLMCall = S["AdminLLMCall"];
 export type DemoInboxState = S["DemoInboxState"];
 export type DemoSeedRead = S["DemoSeedRead"];
 export type AdminAccessState = S["AdminAccessState"];
@@ -179,6 +182,7 @@ export const adminApi = {
     post<AdminAllowance>(`/admin/users/${id}/allowance`, { extra }),
   workspace: (id: string, days: AdminRange) =>
     request<AdminWorkspaceDetail>(`/admin/workspaces/${id}?days=${days}`),
+  run: (id: string) => request<AdminRunDetail>(`/admin/runs/${id}`),
   demo: () => request<DemoInboxState>("/admin/demo"),
   createSeed: (prompt: string, thread_count: number) =>
     post<DemoSeedRead>("/admin/demo/seeds", { prompt, thread_count }),
