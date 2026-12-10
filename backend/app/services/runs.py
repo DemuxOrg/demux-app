@@ -174,9 +174,9 @@ async def fail_stale_running(session: AsyncSession) -> int:
 
 
 async def workspaces_due_for_sync(session: AsyncSession, interval_min: int) -> list[uuid.UUID]:
-    """Ready workspaces not synced for `interval_min` whose mailbox can be read, of users
-    who still have access (a lapsed subscription pauses syncing, and so LLM spend; the
-    workspace is kept)."""
+    """Ready workspaces not synced (nor failed a sync) for `interval_min` whose mailbox
+    can be read, of users who still have access (a lapsed subscription pauses syncing,
+    and so LLM spend; the workspace is kept)."""
     from app.models.connection import MailConnection
     from app.models.workspace import WorkspaceStatus
     from app.services import access
@@ -200,6 +200,14 @@ async def workspaces_due_for_sync(session: AsyncSession, interval_min: int) -> l
             readable,
             (Workspace.last_synced_at.is_(None)) | (Workspace.last_synced_at < cutoff),
             ~exists().where(Run.workspace_id == Workspace.id, Run.status.in_(ACTIVE)),
+            # A failed sync leaves last_synced_at old: without this the same failing
+            # sync (and its LLM calls) was queued again every minute.
+            ~exists().where(
+                Run.workspace_id == Workspace.id,
+                Run.kind == RunKind.SYNC,
+                Run.status == RunStatus.FAILED,
+                Run.finished_at >= cutoff,
+            ),
         )
     )
     due = rows.all()
