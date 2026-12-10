@@ -21,6 +21,7 @@ its `short_id` (the one in its URL), and gives the routes the UUID.
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -63,6 +64,8 @@ async def get_current_user(request: Request, session: SessionDep) -> User:
                     email=DEV_USER_EMAIL,
                     account_id="dev",
                     refresh_token_enc=encrypt("test-refresh-token"),
+                    access_token_enc=encrypt("test-access-token"),
+                    token_expires_at=datetime.now(UTC) + timedelta(days=365),
                 )
             )
             await session.flush()

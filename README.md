@@ -18,7 +18,7 @@ Prerequisites: Docker and make. (uv, Node 22+ and pnpm only for native dev, see 
    - Authorized redirect URI: `http://localhost:8000/api/v1/auth/google/callback`
    - Put the client ID and secret into the repo-root `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 
-While the app is in *Testing*, Google expires the Gmail grant after about 7 days. Demux then shows a **Reconnect Gmail** banner and pauses syncing until you sign in again.
+While the app is in *Testing*, Google expires the Gmail grant after about 7 days, whatever Demux does. Demux notices within the hour (the worker's keep-alive, `backend/app/auth/tokens.py`), shows **Reconnect Gmail**, and pauses syncing until you sign in again; a new workspace asks to reconnect before it builds. For real users, set the publishing status to **In production** (`gmail.readonly` is a restricted scope: Google's verification is needed to drop the "unverified app" screen and the 100-user cap). In production a grant lasts until the user revokes it, and the keep-alive refreshes it daily so it never lapses for inactivity.
 
 ### 1b. Outlook (optional, ~10 minutes)
 Register an app in Microsoft Entra ID and set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`: step by step in [docs/OUTLOOK_SETUP.md](docs/OUTLOOK_SETUP.md). Without them, only Gmail is offered.

@@ -111,17 +111,20 @@ def _error(resp: httpx.Response) -> str:
 
 
 async def refresh_access_token(refresh_token: str) -> TokenSet:
-    async with httpx.AsyncClient(timeout=20) as client:
-        resp = await client.post(
-            f"{_login_base()}/token",
-            data={
-                "client_id": settings.MICROSOFT_CLIENT_ID,
-                "client_secret": settings.MICROSOFT_CLIENT_SECRET,
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-                "scope": SCOPES,
-            },
-        )
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            resp = await client.post(
+                f"{_login_base()}/token",
+                data={
+                    "client_id": settings.MICROSOFT_CLIENT_ID,
+                    "client_secret": settings.MICROSOFT_CLIENT_SECRET,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                    "scope": SCOPES,
+                },
+            )
+    except httpx.TransportError as e:  # a network blip: try again later, no reconnect
+        raise MailboxError(f"Microsoft token refresh failed ({type(e).__name__})") from e
     if resp.status_code in (400, 401):
         err = _error(resp)
         if err in ("invalid_client", "unauthorized_client"):

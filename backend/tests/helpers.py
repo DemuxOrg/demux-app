@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +187,10 @@ async def add_mailbox(
         email=email,
         account_id=account_id or f"{provider.value}:{email}",
         refresh_token_enc=encrypt("test-refresh-token"),
+        # A fresh access token, so creating a workspace doesn't refresh it (tests that
+        # need an expired one set it, see test_mailboxes.py `_expired`).
+        access_token_enc=encrypt("test-access-token"),
+        token_expires_at=datetime.now(UTC) + timedelta(days=365),
     )
     session.add(conn)
     await session.flush()

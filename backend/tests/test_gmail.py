@@ -160,3 +160,21 @@ async def test_search_ids_any_is_one_combined_search():
     searches = [r for r in seen if r.url.path.endswith("/threads")]
     assert ids == ["aaa111", "bbb222"]
     assert [r.url.params["q"] for r in searches][-1] == "((from:shop) OR (subject:order))"
+
+
+@pytest.mark.parametrize(
+    ("reason", "reconnect"),
+    [
+        ("insufficientPermissions", True),  # the grant lacks gmail.readonly
+        ("dailyLimitExceeded", False),  # a quota: reconnecting would not help
+        ("accessNotConfigured", False),  # the Gmail API is off in Demux's project
+    ],
+)
+async def test_only_a_403_about_the_grant_asks_to_reconnect(reason, reconnect):
+    def forbidden(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"error": {"code": 403, "errors": [{"reason": reason}]}})
+
+    box = GmailMailbox(Tokens(), transport=httpx.MockTransport(forbidden))
+    with pytest.raises(MailboxError) as info:
+        await box.search_ids("anything", max_results=5)
+    assert isinstance(info.value, ReconnectRequired) is reconnect

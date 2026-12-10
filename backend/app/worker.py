@@ -10,8 +10,10 @@
   net for mail the watch missed.
 - Each run reads the inbox its workspace reads, the user's Gmail or Outlook
   (app/services/connections.py).
-- About once an hour, counts each user's received messages per finished day (message ids
-  only, never content) into `mailbox_daily_stats` for the admin pages.
+- About once an hour, refreshes the mail grants not used for a day, so they never lapse
+  and a dead one shows "Reconnect" at once (`app/auth/tokens.py: keep_alive`), then
+  counts each user's received messages per finished day (message ids only, never
+  content) into `mailbox_daily_stats` for the admin pages.
 - Runs queued demo-inbox seeds from /admin (`app/services/demo.py`).
 - Stops a running run whose row is gone (its workspace was deleted, e.g. a cancelled
   build), checked every tick, so it stops spending.
@@ -32,6 +34,7 @@ from app.agent import flows
 from app.agent.context import BudgetExceeded, RunContext, WorkspaceState
 from app.agent.llm import ChatModel, LLMError, MeteredLLM, OpenAICompatibleLLM, usage_scope
 from app.agent.loop import PhaseFailed
+from app.auth import tokens
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.db.session import SessionLocal
@@ -226,11 +229,20 @@ class Worker:
         self.eval_task: asyncio.Task | None = None
 
     def start_mailbox_count(self) -> None:
-        """Hourly, in the background, so a large inbox never delays claiming runs."""
+        """Hourly, in the background, so a large inbox never delays claiming runs. First
+        the mail keep-alive (app/auth/tokens.py), which refreshes the connections idle for
+        a day."""
         if self.counting is not None and not self.counting.done():
             return
 
         async def run() -> None:
+            try:
+                # Keep idle mail grants alive, and spot dead ones before a build needs them.
+                refreshed, expired = await tokens.keep_alive(SessionLocal)
+                if refreshed or expired:
+                    logger.info("mail keep-alive: refreshed=%s expired=%s", refreshed, expired)
+            except Exception:  # noqa: BLE001
+                logger.exception("mail keep-alive failed")
             try:
                 n = await count_mailboxes()
                 if n:

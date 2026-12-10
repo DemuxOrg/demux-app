@@ -188,6 +188,16 @@ async def test_403_means_reconnect():
         await box.search_ids("order")
 
 
+async def test_a_403_not_about_the_grant_is_a_mailbox_error():
+    def forbidden(request):
+        return httpx.Response(403, json={"error": {"code": "ErrorQuotaExceeded"}})
+
+    box = OutlookMailbox(Tokens(), transport=httpx.MockTransport(forbidden))
+    with pytest.raises(MailboxError) as info:
+        await box.search_ids("order")
+    assert not isinstance(info.value, ReconnectRequired)
+
+
 async def test_throttling_is_retried_after_retry_after():
     calls = {"n": 0}
 

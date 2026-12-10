@@ -87,6 +87,11 @@ def _address(recipient: dict[str, Any] | None) -> str:
     return addr or name
 
 
+# 403 codes meaning the token lacks access (consent withdrawn, Mail.Read missing): the
+# user reconnects. Other 403s are reported as mailbox errors.
+ACCESS_DENIED = {"ErrorAccessDenied", "AccessDenied", "Authorization_RequestDenied"}
+
+
 def _graph_code(resp: httpx.Response) -> str:
     try:
         return str(resp.json().get("error", {}).get("code", ""))
@@ -160,6 +165,13 @@ class OutlookMailbox:
                 await asyncio.sleep(_retry_after(resp, attempt))
                 continue
             if resp.status_code == 403:
+                code = _graph_code(resp)
+                if code and code not in ACCESS_DENIED:
+                    # Not about the user's grant (a mailbox policy, a quota): reconnecting
+                    # would not help.
+                    raise MailboxError(
+                        f"Outlook refused the request ({endpoint}, {failure(403, code)})"
+                    )
                 raise ReconnectRequired("outlook access denied (Mail.Read missing?)")
             if resp.status_code == 404:
                 raise NotFound("not found")
