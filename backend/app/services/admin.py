@@ -26,14 +26,12 @@ from app.models.access import AccessGrant, BillingCustomer
 from app.models.auth import AuthSession
 from app.models.connection import MailConnection
 from app.models.run import ProcessedMessage, Run, RunKind, RunStatus
-from app.models.usage import LLMCall, MailboxDailyStat
+from app.models.usage import STAFF_PHASES, LLMCall, MailboxDailyStat
 from app.models.user import User
 from app.models.workspace import Workspace
 from app.services import access
 
 RANGES = (7, 30, 90)
-# Staff spending (demo inbox, evals): in the totals, never in a user's cost.
-STAFF_PHASES = ("seed", "eval")
 RUNS_PER_WORKSPACE = 50
 # Prefixes the worker puts on run errors (app/worker.py); anything else is shown as a code.
 ERROR_CODES = (
