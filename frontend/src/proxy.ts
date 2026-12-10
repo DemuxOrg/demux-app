@@ -5,6 +5,12 @@
  * the user to /login, which this proxy never redirects; /login only sends the user back once
  * the API accepts the session, and signs out one it refuses, so there is no loop).
  *
+ * Only full page loads are guarded. Next's in-app requests (link prefetches and client
+ * navigations) always pass: the page they render asks the API, which decides. Next stores
+ * a prefetch's answer and replays it on the click, so a redirect given to a background
+ * request sent a signed-in user to /login, which found the session valid and sent them
+ * back to /workspaces: the "Create workspace" loop.
+ *
  * It also drops login cookies left from before AUTH_COOKIE_DOMAIN was set. Those are
  * scoped to the app's host only: the browser never sends them to the API, and since
  * better-auth reads the first of two same-named cookies (the older one), they hide the
@@ -34,9 +40,21 @@ function dropHostOnlyLoginCookies(request: NextRequest, response: NextResponse) 
   return response;
 }
 
+/**
+ * A request Next's client router makes inside a loaded page (prefetch or navigation). Next
+ * hides its own `RSC` headers from the proxy, so this reads the browser's: a page load is
+ * `Sec-Fetch-Mode: navigate`, a fetch() anything else. Without the header (old browsers)
+ * the request is treated as a page load and guarded as before.
+ */
+function inAppRequest(request: NextRequest): boolean {
+  const mode = request.headers.get("sec-fetch-mode");
+  return mode !== null && mode !== "navigate";
+}
+
 export function proxy(request: NextRequest) {
   if (
     request.nextUrl.pathname !== "/login" &&
+    !inAppRequest(request) &&
     !getSessionCookie(request, { cookiePrefix: "demux" })
   ) {
     return NextResponse.redirect(new URL("/login", request.url));
