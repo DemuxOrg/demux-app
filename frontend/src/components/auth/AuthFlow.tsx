@@ -12,7 +12,11 @@
  *   a verification code instead.
  * - Create account: first name, last name, email + password → better-auth creates an
  *   unverified user and emails a code → "Check your email" → the right code verifies
- *   the email and signs in. One account per email: a taken email is refused.
+ *   the email and signs in. One account per email: a taken email is refused. If the
+ *   code couldn't be emailed (`CODE_NOT_SENT`), the account exists all the same: the
+ *   code step opens with "Resend code" ready.
+ * - "Resend code" sends the same code again while it is valid, so a late first email
+ *   still works.
  * - Only an email with access can create an account (a subscription, free access or an
  *   admin; lib/access.ts). A refused email gets a link to join the beta on the landing
  *   page's pricing card (there is no free trial).
@@ -54,6 +58,8 @@ const MESSAGES: Record<string, string> = {
   INVALID_OTP: "That code isn't right. Check the latest email from Demux.",
   OTP_EXPIRED: "That code expired. Send a new one.",
   TOO_MANY_ATTEMPTS: "Too many tries with this code. Send a new one.",
+  CODE_NOT_SENT:
+    "We couldn't send the code just now. Try Resend code in a moment.",
   SUBSCRIPTION_REQUIRED:
     "There's no Demux subscription for this email. Use the email you subscribed with, or subscribe first.",
 };
@@ -121,7 +127,9 @@ export function AuthFlow() {
         } catch (e) {
           if (e instanceof ApiError && e.status === 401) {
             await authClient.signOut().catch(() => undefined);
-            setError("Your session couldn't be confirmed. Please sign in again.");
+            setError(
+              "Your session couldn't be confirmed. Please sign in again.",
+            );
           }
           return; // any other error (API down, …): stay here rather than loop
         }
@@ -163,10 +171,10 @@ export function AuthFlow() {
     startTransition(() => setStep("start"));
   }
 
-  function toCodeStep(kind: CodeKind) {
+  function toCodeStep(kind: CodeKind, sent = true) {
     setCode("");
     setCodeKind(kind);
-    setResendIn(RESEND_AFTER_S);
+    setResendIn(sent ? RESEND_AFTER_S : 0);
     goTo("code");
   }
 
@@ -206,6 +214,12 @@ export function AuthFlow() {
       lastName: last,
     });
     setBusy(false);
+    if (error?.code === "CODE_NOT_SENT") {
+      // The account was created; only the email failed.
+      toCodeStep("email-verification", false);
+      fail(error);
+      return;
+    }
     if (error) {
       fail(error);
       return;
@@ -263,7 +277,9 @@ export function AuthFlow() {
       }
     }
     setCode("");
-    setNotice("We sent a new code. Earlier codes no longer work.");
+    setNotice(
+      "We sent your code again. If it isn't in your inbox, check spam.",
+    );
   }
 
   async function codeInstead() {
