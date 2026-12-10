@@ -43,6 +43,15 @@ SLOW_MS = 5000  # requests slower than this are logged (endpoint and time only)
 NOT_NEW_LABELS = frozenset({"DRAFT", "SPAM", "TRASH", "CHAT"})
 
 
+# 403s that are not about the user's grant: they never ask the user to reconnect.
+NOT_THE_USERS_403 = {
+    "dailyLimitExceeded",
+    "quotaExceeded",
+    "accessNotConfigured",
+    "SERVICE_DISABLED",
+}
+
+
 def _reason(resp: httpx.Response) -> str | None:
     """Google's reason for a failed request (`rateLimitExceeded`, `failedPrecondition`),
     never its message."""
@@ -166,6 +175,12 @@ class GmailMailbox:
                     last = failure(resp.status_code, _reason(resp))
                     await asyncio.sleep(2 * (attempt + 1))
                     continue
+                reason = _reason(resp)
+                if reason in NOT_THE_USERS_403:
+                    # A quota or Demux's Google project: reconnecting would not help.
+                    raise MailboxError(
+                        f"Gmail refused the request ({endpoint}, {failure(403, reason)})"
+                    )
                 raise ReconnectRequired("gmail access denied (scope missing?)")
             if resp.status_code >= 400:
                 # e.g. 400 for a query Gmail cannot parse: the caller reports it to

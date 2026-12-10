@@ -8,16 +8,31 @@ the old one. A rejected refresh marks the connection `needs_reconnect`.
 
 Workspaces reading the same inbox share its connection, so a refresh locks the row and
 first checks whether another run already refreshed it.
+
+`keep_alive` (the worker, hourly) refreshes every usable connection not
+refreshed for `KEEP_ALIVE_AFTER`. A refresh token in use never lapses for inactivity
+(Microsoft: 90 days, Google: 6 months), Microsoft's rotated one is renewed, and a grant
+that died meanwhile (revoked, or Google's 7-day limit for apps in *Testing*) is marked
+`needs_reconnect` at once: the user sees "Reconnect" before they try a build, not after.
 """
 
+import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
 
 from app.auth import google, microsoft
 from app.auth.crypto import decrypt, encrypt
 from app.auth.oauth import TokenSet
-from app.mail.base import ReconnectRequired
+from app.mail.base import MailboxError, ReconnectRequired
 from app.models.connection import MailConnection, MailProvider
+
+logger = logging.getLogger(__name__)
+
+# An access token lasts an hour (stored as 59 minutes), so one expiring before this was
+# last refreshed about a day ago.
+KEEP_ALIVE_AFTER = timedelta(hours=24)
 
 
 async def refresh(provider: MailProvider, refresh_token: str) -> TokenSet:
@@ -32,8 +47,10 @@ class ConnectionTokenProvider:
         self._connection_id = connection_id
         self._cached: tuple[str, datetime] | None = None
 
-    async def get(self, force_refresh: bool = False) -> str:
-        now = datetime.now(UTC)
+    async def get(self, force_refresh: bool = False, min_valid: timedelta = timedelta(0)) -> str:
+        """A valid access token. `min_valid`: refresh unless the stored one stays valid
+        that long (a refresh also proves the grant is still alive)."""
+        now = datetime.now(UTC) + min_valid
         if self._cached and not force_refresh and self._cached[1] > now:
             return self._cached[0]
         # After a 401, the token we had is stale; one another run stored since is not.
@@ -79,3 +96,32 @@ class ConnectionTokenProvider:
             return None
         self._cached = (token, conn.token_expires_at)
         return token
+
+
+async def keep_alive(session_factory, now: datetime | None = None) -> tuple[int, int]:
+    """Refresh the usable connections idle for `KEEP_ALIVE_AFTER`. Returns (refreshed,
+    now needing a reconnect). A failure that isn't the user's (network, provider down)
+    is retried next time."""
+    now = now or datetime.now(UTC)
+    async with session_factory() as session:
+        ids = list(
+            await session.scalars(
+                select(MailConnection.id).where(
+                    MailConnection.refresh_token_enc.is_not(None),
+                    MailConnection.needs_reconnect.is_(False),
+                    (MailConnection.token_expires_at.is_(None))
+                    | (MailConnection.token_expires_at < now - KEEP_ALIVE_AFTER),
+                )
+            )
+        )
+    refreshed = expired = 0
+    for conn_id in ids:
+        try:
+            await ConnectionTokenProvider(session_factory, conn_id).get(force_refresh=True)
+            refreshed += 1
+        except ReconnectRequired:
+            expired += 1
+            logger.info("mail connection needs reconnecting connection=%s", conn_id)
+        except MailboxError as e:
+            logger.info("keep-alive refresh failed connection=%s (%s)", conn_id, type(e).__name__)
+    return refreshed, expired

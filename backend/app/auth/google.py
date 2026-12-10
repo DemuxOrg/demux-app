@@ -10,7 +10,9 @@ Endpoints from Google's OAuth 2.0 for web server apps documentation:
   `id_token` JWT ourselves.
 
 `invalid_grant` on refresh (revoked, or the ~7-day expiry for apps in *Testing*) raises
-ReconnectRequired, which marks the connection `needs_reconnect`.
+ReconnectRequired, which marks the connection `needs_reconnect`. A rejected *client* (a
+wrong GOOGLE_CLIENT_SECRET), a 5xx or a network error raise MailboxError instead: the
+user's grant is fine, so nobody is asked to reconnect.
 """
 
 import logging
@@ -20,7 +22,7 @@ import httpx
 
 from app.auth.oauth import Identity, OAuthError, TokenSet, token_set
 from app.core.config import settings
-from app.mail.base import ReconnectRequired
+from app.mail.base import MailboxError, ReconnectRequired
 
 logger = logging.getLogger(__name__)
 
@@ -84,26 +86,36 @@ async def exchange_code(code: str) -> tuple[TokenSet, Identity]:
 
 
 async def refresh_access_token(refresh_token: str) -> TokenSet:
-    async with httpx.AsyncClient(timeout=20) as client:
-        resp = await client.post(
-            TOKEN_URL,
-            data={
-                "client_id": settings.GOOGLE_CLIENT_ID,
-                "client_secret": settings.GOOGLE_CLIENT_SECRET,
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-            },
-        )
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            resp = await client.post(
+                TOKEN_URL,
+                data={
+                    "client_id": settings.GOOGLE_CLIENT_ID,
+                    "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+            )
+    except httpx.TransportError as e:  # a network blip: try again later, no reconnect
+        raise MailboxError(f"Google token refresh failed ({type(e).__name__})") from e
     if resp.status_code in (400, 401):
-        err = ""
-        try:
-            err = resp.json().get("error", "")
-        except ValueError:
-            pass
-        if (
-            err in ("invalid_grant", "unauthorized_client", "invalid_client")
-            or resp.status_code == 401
-        ):
+        err = _error(resp)
+        if err in ("invalid_client", "unauthorized_client"):
+            # Demux's own credentials (GOOGLE_CLIENT_SECRET): the operator's problem, so
+            # users are not asked to reconnect and it works again once fixed.
+            logger.warning("google rejected the client: %s (GOOGLE_CLIENT_SECRET?)", err)
+            raise MailboxError("Google rejected Demux's app credentials")
+        if err == "invalid_grant" or resp.status_code == 401:
             raise ReconnectRequired(err or "token refresh rejected")
-    resp.raise_for_status()
+    if resp.status_code >= 400:
+        raise MailboxError(f"Google token refresh failed (HTTP {resp.status_code})")
     return token_set(resp.json())
+
+
+def _error(resp: httpx.Response) -> str:
+    """The OAuth error code only (never the description)."""
+    try:
+        return str(resp.json().get("error", ""))
+    except ValueError:
+        return ""

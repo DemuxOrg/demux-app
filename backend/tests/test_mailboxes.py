@@ -10,6 +10,7 @@ providers.
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 
 from app.api.routes.auth import NEXT_COOKIE, WORKSPACE_COOKIE
@@ -532,3 +533,187 @@ async def test_runs_sharing_an_inbox_refresh_its_token_once(
     assert await a.get(force_refresh=True) == "acc-2"
     assert await b.get(force_refresh=True) == "acc-2"
     assert calls == ["ref-1"]
+
+
+def _token_client(module, respond):
+    """An httpx.AsyncClient stand-in for a provider's token endpoint."""
+
+    class Client:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def post(self, url, data):
+            return respond()
+
+    return Client
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "raised"),
+    [
+        (400, {"error": "invalid_grant"}, ReconnectRequired),  # revoked, or *Testing* 7 days
+        # Demux's own credentials: the operator fixes them, users don't reconnect.
+        (401, {"error": "invalid_client"}, MailboxError),
+        (400, {"error": "unauthorized_client"}, MailboxError),
+        (503, {}, MailboxError),  # Google is down: try again later
+    ],
+)
+async def test_google_refresh_errors(monkeypatch, status, body, raised):
+    monkeypatch.setattr(
+        google.httpx, "AsyncClient", _token_client(google, lambda: _Resp(status, body))
+    )
+    with pytest.raises(raised) as info:
+        await google.refresh_access_token("r")
+    if raised is MailboxError:
+        assert not isinstance(info.value, ReconnectRequired)
+
+
+@pytest.mark.parametrize("module", [google, microsoft])
+async def test_a_network_error_on_refresh_is_not_a_reconnect(monkeypatch, module):
+    def unreachable():
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(module.httpx, "AsyncClient", _token_client(module, unreachable))
+    with pytest.raises(MailboxError) as info:
+        await module.refresh_access_token("r")
+    assert not isinstance(info.value, ReconnectRequired)
+
+
+# ------------------------------------------------------------------ expired grants
+
+
+def _refresh_with(monkeypatch, fn):
+    monkeypatch.setattr(google, "refresh_access_token", fn)
+    monkeypatch.setattr(microsoft, "refresh_access_token", fn)
+
+
+async def test_creating_a_workspace_on_an_expired_grant_asks_to_reconnect(
+    session, session_factory, dev_user, monkeypatch
+):
+    """The grant died since the last refresh (Google's 7 days in *Testing*): the user is
+    asked to reconnect before anything is built, not after a failed build."""
+    from app.services import workspaces
+
+    conn = await _expired(session, dev_user.id, MailProvider.GMAIL)
+
+    async def dead(refresh_token):
+        raise ReconnectRequired("invalid_grant")
+
+    _refresh_with(monkeypatch, dead)
+    with pytest.raises(connections.ReconnectRequiredError) as info:
+        await workspaces.create_workspace(
+            session, dev_user.id, "track orders", session_factory=session_factory
+        )
+    assert str(info.value) == "Gmail access expired. Reconnect Gmail before creating a workspace."
+    await session.refresh(conn)
+    assert conn.needs_reconnect is True
+
+
+async def test_creating_a_workspace_refreshes_an_old_token_first(
+    session, session_factory, dev_user, monkeypatch
+):
+    from app.services import workspaces
+
+    conn = await _expired(session, dev_user.id, MailProvider.GMAIL)
+    calls = []
+
+    async def fresh(refresh_token):
+        calls.append(refresh_token)
+        return TokenSet("acc-2", None, LATER)
+
+    _refresh_with(monkeypatch, fresh)
+    ws = await workspaces.create_workspace(
+        session, dev_user.id, "track orders", session_factory=session_factory
+    )
+    assert ws.mail_provider is MailProvider.GMAIL and calls == ["ref-1"]
+    await session.refresh(conn)
+    assert decrypt(conn.access_token_enc) == "acc-2" and not conn.needs_reconnect
+
+
+async def test_a_provider_that_does_not_answer_lets_the_build_go_ahead(
+    session, session_factory, dev_user, monkeypatch
+):
+    from app.services import workspaces
+
+    await _expired(session, dev_user.id, MailProvider.GMAIL)
+
+    async def down(refresh_token):
+        raise MailboxError("Google token refresh failed (HTTP 503)")
+
+    _refresh_with(monkeypatch, down)
+    ws = await workspaces.create_workspace(
+        session, dev_user.id, "track orders", session_factory=session_factory
+    )
+    assert ws.id is not None
+
+
+async def test_try_again_on_an_expired_grant_asks_to_reconnect(
+    session, session_factory, dev_user, monkeypatch
+):
+    from app.models.workspace import WorkspaceStatus
+    from app.services import workspaces
+
+    ws = Workspace(user_id=dev_user.id, name="w", prompt="p", mail_provider=MailProvider.GMAIL)
+    ws.status = WorkspaceStatus.FAILED
+    session.add(ws)
+    await _expired(session, dev_user.id, MailProvider.GMAIL)
+
+    async def dead(refresh_token):
+        raise ReconnectRequired("invalid_grant")
+
+    _refresh_with(monkeypatch, dead)
+    with pytest.raises(connections.ReconnectRequiredError):
+        await workspaces.rebuild_workspace(
+            session, dev_user.id, ws.id, session_factory=session_factory
+        )
+
+
+async def test_keep_alive_refreshes_idle_grants_and_flags_dead_ones(
+    session, session_factory, dev_user, monkeypatch
+):
+    """Run hourly by the worker: an idle grant is refreshed (so it never lapses), a dead
+    one is marked at once, a recent one is left alone."""
+    from app.auth.tokens import KEEP_ALIVE_AFTER, keep_alive
+
+    now = datetime.now(UTC)
+    gmail = await _expired(session, dev_user.id, MailProvider.GMAIL)
+    gmail.token_expires_at = now - KEEP_ALIVE_AFTER - timedelta(hours=1)
+    outlook = await _expired(session, dev_user.id, MailProvider.OUTLOOK)
+    outlook.token_expires_at = now - KEEP_ALIVE_AFTER - timedelta(hours=1)
+    from app.models import User
+
+    someone = User(email="someone@demux.local", email_verified=True)
+    session.add(someone)
+    await session.flush()
+    other = await _expired(session, someone.id, MailProvider.GMAIL)
+    other.token_expires_at = now - timedelta(hours=2)  # used today: left alone
+    await session.flush()
+    seen = []
+
+    async def google_refresh(token):
+        seen.append("gmail")
+        raise ReconnectRequired("invalid_grant")
+
+    async def microsoft_refresh(token):
+        seen.append("outlook")
+        return TokenSet("acc-2", "ref-2", LATER)
+
+    monkeypatch.setattr(google, "refresh_access_token", google_refresh)
+    monkeypatch.setattr(microsoft, "refresh_access_token", microsoft_refresh)
+    assert await keep_alive(session_factory, now) == (1, 1)
+    assert sorted(seen) == ["gmail", "outlook"]
+    for c in (gmail, outlook, other):
+        await session.refresh(c)
+    assert gmail.needs_reconnect is True
+    assert outlook.needs_reconnect is False and decrypt(outlook.refresh_token_enc) == "ref-2"
+    assert other.needs_reconnect is False
+
+    seen.clear()
+    assert await keep_alive(session_factory, now) == (0, 0)  # nothing idle or alive left
+    assert seen == []

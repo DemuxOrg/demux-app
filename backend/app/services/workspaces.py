@@ -131,9 +131,12 @@ async def create_workspace(
     *,
     provider: MailProvider | None = None,
     enqueue_build: bool = True,
+    session_factory=None,
 ) -> Workspace:
     """`provider`: which of the user's inboxes the workspace reads. Optional while only
-    one is connected; with both, required (`choose_inbox`)."""
+    one is connected; with both, required (`choose_inbox`). Before a build, the inbox's
+    grant is checked with the provider (`connections.check_alive`; `session_factory` for
+    its own short sessions, tests pass theirs)."""
     # Serialize creates per user so concurrent requests can't all pass the limit check.
     await session.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
     count = await session.scalar(
@@ -150,6 +153,13 @@ async def create_workspace(
             f"sooner? Email {SUPPORT_EMAIL}."
         )
     provider = await connections.choose(session, user_id, provider)
+    if enqueue_build:
+        await connections.check_alive(
+            await connections.for_provider(session, user_id, provider),
+            provider,
+            "before creating a workspace",
+            session_factory,
+        )
     prompt = prompt.strip()
     workspace = Workspace(
         user_id=user_id,
@@ -255,11 +265,17 @@ async def require_mailbox(session: AsyncSession, workspace: Workspace, action: s
 
 
 async def rebuild_workspace(
-    session: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID
+    session: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID, session_factory=None
 ) -> Workspace:
     """'Try again' after a failed build: reset content and enqueue a new build."""
     workspace = await get_workspace(session, user_id, workspace_id)
     await require_mailbox(session, workspace, "first")
+    await connections.check_alive(
+        await connections.for_workspace(session, workspace),
+        workspace.mail_provider,
+        "first",
+        session_factory,
+    )
     await runs.enqueue(session, workspace.id, RunKind.BUILD, build_look_input(workspace.prompt))
     workspace.status = WorkspaceStatus.BUILDING
     workspace.last_error = None
