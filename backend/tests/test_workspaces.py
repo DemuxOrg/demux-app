@@ -103,6 +103,28 @@ async def test_validation_error_uses_error_format(client):
     assert response.json()["error"]["code"] == "validation_error"
 
 
+async def test_blank_text_is_refused_not_stored_empty(client, session):
+    """Whitespace alone passed the length checks, then the services stripped it: a build
+    started from an empty prompt, a rename left the workspace nameless, and an empty
+    edit request was queued for the agent."""
+    for body in ({"prompt": "     "}, {"prompt": "  \n\t "}):
+        response = await client.post(URL, json=body)
+        assert response.status_code == 422, body
+        assert response.json()["error"]["code"] == "validation_error"
+    assert await session.scalar(select(func.count()).select_from(Workspace)) == 0
+
+    created = (await client.post(URL, json={**BODY, "name": "   "})).json()
+    assert created["name"] == BODY["prompt"][:60]  # a blank name falls back to the prompt
+    ws = created["id"]
+    assert (await client.patch(f"{URL}/{ws}", json={"name": "   "})).status_code == 422
+    assert (await client.get(f"{URL}/{ws}")).json()["name"] == BODY["prompt"][:60]
+    renamed = await client.patch(f"{URL}/{ws}", json={"name": "  Invoices  "})
+    assert renamed.json()["name"] == "Invoices"
+
+    await session.execute(delete(Run))  # no active build: the message is checked first
+    assert (await client.post(f"{URL}/{ws}/messages", json={"text": "  "})).status_code == 422
+
+
 async def test_app_shell_has_csp(client):
     head = (await client.get("/api/v1/app-shell")).json()["head"]
     assert "Content-Security-Policy" in head and "default-src 'none'" in head

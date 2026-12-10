@@ -82,8 +82,19 @@ class MeUpdate(BaseModel):
     last_name: PersonName
 
 
+# Whitespace is stripped before the length checks, so a blank value is a 422 instead of
+# an empty prompt, name or message once the services strip it.
+Prompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=4000)]
+WorkspaceName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+MessageText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+]
+
+
 class WorkspaceCreate(BaseModel):
-    prompt: str = Field(min_length=3, max_length=4000)
+    prompt: Prompt
     name: str | None = Field(default=None, max_length=200)
     # Which of the user's connected inboxes it reads. Optional while only one is
     # connected; required with both (409 `choose_inbox`).
@@ -91,7 +102,7 @@ class WorkspaceCreate(BaseModel):
 
 
 class WorkspaceRename(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: WorkspaceName
 
 
 class WorkspaceSummary(BaseModel):
@@ -264,7 +275,7 @@ class RunRead(BaseModel):
 
 
 class MessageCreate(BaseModel):
-    text: str = Field(min_length=1, max_length=4000)
+    text: MessageText
 
 
 class RunCreated(BaseModel):
