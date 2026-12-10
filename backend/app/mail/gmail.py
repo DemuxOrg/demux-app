@@ -136,8 +136,9 @@ class GmailMailbox:
     async def _request(self, path: str, params: dict[str, Any] | list[tuple[str, Any]]) -> Any:
         endpoint = path.split("/")[1]  # `threads`, `history`: never an id
         last = "no answer"
+        refresh = False  # only after a 401: a retried 429 or 5xx keeps its token
         for attempt in range(3):
-            token = await self._tokens.get(force_refresh=attempt == 1)
+            token = await self._tokens.get(force_refresh=refresh)
             try:
                 resp = await self._client.get(
                     f"{API}{path}", params=params, headers={"Authorization": f"Bearer {token}"}
@@ -150,8 +151,9 @@ class GmailMailbox:
                 await asyncio.sleep(1 + attempt)
                 continue
             if resp.status_code == 401:
-                if attempt >= 1:
+                if refresh:
                     raise ReconnectRequired("gmail rejected the token")
+                refresh = True
                 continue
             if resp.status_code == 404:
                 raise NotFound("not found")

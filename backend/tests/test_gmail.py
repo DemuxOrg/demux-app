@@ -151,6 +151,48 @@ async def test_rate_limiting_that_never_ends_names_the_last_answer(monkeypatch):
     assert str(info.value) == "Gmail kept failing (threads, HTTP 429 rateLimitExceeded)"
 
 
+async def test_a_rate_limit_retry_keeps_the_token(monkeypatch):
+    """Only a 401 calls for a new access token: retrying after a 429 or a 5xx with a
+    forced refresh cost a round trip to Google's token endpoint per retry (and a row
+    lock on the shared connection), right when Gmail asks us to slow down."""
+
+    async def no_wait(_s):
+        return None
+
+    monkeypatch.setattr("app.mail.gmail.asyncio.sleep", no_wait)
+    answers = iter([httpx.Response(429), httpx.Response(503)])
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        return next(answers, None) or httpx.Response(200, json={"threads": [{"id": "t1"}]})
+
+    tokens = Tokens()
+    box = GmailMailbox(tokens, transport=httpx.MockTransport(flaky))
+    assert await box.search_ids("anything", max_results=5) == ["t1"]
+    await box.aclose()
+    assert tokens.calls == [False, False, False]
+
+
+async def test_a_401_after_a_rate_limit_still_refreshes(monkeypatch):
+    async def no_wait(_s):
+        return None
+
+    monkeypatch.setattr("app.mail.gmail.asyncio.sleep", no_wait)
+    first = iter([httpx.Response(429)])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if (r := next(first, None)) is not None:
+            return r
+        if request.headers["Authorization"] != "Bearer fresh":
+            return httpx.Response(401)
+        return httpx.Response(200, json={"threads": [{"id": "t1"}]})
+
+    tokens = Tokens()
+    box = GmailMailbox(tokens, transport=httpx.MockTransport(handle))
+    assert await box.search_ids("anything", max_results=5) == ["t1"]
+    await box.aclose()
+    assert tokens.calls == [False, False, True]
+
+
 async def test_search_ids_any_is_one_combined_search():
     """A build ranks the union of its queries in one Gmail search (newest first)."""
     seen: list = []
