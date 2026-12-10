@@ -22,6 +22,9 @@ from app.db.base import Base, IdMixin
 
 # Values of `llm_calls.phase`.
 PHASES = ("design", "batch", "app", "edit", "seed", "eval")
+# Staff spending (demo inbox seeds, evals), billed to the admin who started it: counted
+# in the totals, never in a user's own cost or daily budget.
+STAFF_PHASES = ("seed", "eval")
 
 
 class LLMCall(IdMixin, Base):

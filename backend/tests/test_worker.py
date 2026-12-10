@@ -220,8 +220,10 @@ async def test_daily_budget_survives_deleting_a_workspace(session, session_facto
         await persister.add_usage(10, 10, 1.0)
 
 
-async def test_daily_budget_ignores_demo_seeds(session, dev_user):
+async def test_daily_budget_ignores_staff_spending(session, dev_user):
+    """Demo seeds and evals are billed to the admin who ran them, not to their budget."""
     session.add(_llm_call(dev_user.id, 20.0, phase="seed"))
+    session.add(_llm_call(dev_user.id, 30.0, phase="eval"))
     session.add(_llm_call(dev_user.id, 1.25))
     await session.flush()
     assert await runs.spent_today(session, dev_user.id) == pytest.approx(1.25)

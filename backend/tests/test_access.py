@@ -383,6 +383,15 @@ async def test_refresh_reads_stripe_after_subscribing(client, no_access, stripe)
     assert (await client.get("/api/v1/workspaces")).status_code == 200
 
 
+async def test_refresh_when_stripe_is_down_says_so(client, no_access, stripe):
+    """The "Check again" button while Stripe can't be reached: a 502 in the usual error shape,
+    not an unhandled 500."""
+    stripe.down = True
+    response = await client.post("/api/v1/me/access/refresh")
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "stripe_unavailable"
+
+
 async def test_syncs_pause_for_users_without_access(session, dev_user, no_access):
     ws = Workspace(
         user_id=dev_user.id,
