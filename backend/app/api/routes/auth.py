@@ -32,6 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, SessionDep, StripeDep, get_current_user, is_admin
+from app.api.routes.billing import StripeUnavailableError
 from app.auth import google, microsoft
 from app.auth.oauth import OAuthError
 from app.auth.session import (
@@ -41,6 +42,7 @@ from app.auth.session import (
     cookie_secure,
     make_state,
 )
+from app.billing.stripe_api import StripeError
 from app.core.config import settings
 from app.core.errors import AppError, NotFoundError, UnauthorizedError
 from app.models.connection import MailProvider
@@ -254,7 +256,14 @@ async def disconnect_mailbox(mailbox_id: uuid.UUID, user: CurrentUser, session: 
 
 @router.post("/me/access/refresh", response_model=Me)
 async def refresh_access(user: CurrentUser, session: SessionDep, stripe: StripeDep) -> Me:
-    """Re-read this user's Stripe customers now (after subscribing on the landing page)."""
+    """Re-read this user's Stripe customers now (after subscribing on the landing page).
+    Stripe unreachable: 502 `stripe_unavailable` (the page asks to try again)."""
     if stripe is not None:
-        await billing.sync_email(session, stripe, access.normalize_email(user.email))
+        try:
+            await billing.sync_email(session, stripe, access.normalize_email(user.email))
+        except StripeError as e:
+            logger.warning("access refresh could not reach Stripe: %s", e)
+            raise StripeUnavailableError(
+                "We couldn't check your subscription just now. Try again in a minute."
+            ) from e
     return await _me(session, user)
