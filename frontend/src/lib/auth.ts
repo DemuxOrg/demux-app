@@ -4,7 +4,11 @@
  * - Sign in takes no password: the email, then a code (`emailOtp` type "sign-in"). The
  *   password is the fallback for when the code can't be emailed (theme.md §8.0): a
  *   failed send answers 503 `CODE_NOT_SENT` (the after hook below), and the login page
- *   then offers it.
+ *   then offers it. Every code is sent before the request answers, so a failure is
+ *   known: sign-up and a resent verification code answer `CODE_NOT_SENT` too (the
+ *   account exists; the page asks to resend) instead of a silent success.
+ * - "Resend code" sends the same code again while it is valid (`resendStrategy`), so a
+ *   first email that arrives late still works.
  * - One account per email: a sign-up for an email that already has an account is
  *   refused with `USER_ALREADY_EXISTS` (the before hook). better-auth's own answer is a
  *   fake success, so the address can't be probed, which looked like a second account.
@@ -35,7 +39,7 @@ import { nextCookies } from "better-auth/next-js";
 import { emailOTP } from "better-auth/plugins";
 import { Pool } from "pg";
 import { assertSignupAllowed } from "./access";
-import { OTP_MINUTES, sendOtpEmail } from "./email";
+import { OTP_MINUTES, reason, sendOtpEmail } from "./email";
 
 const timestamps = {
   createdAt: "created_at",
@@ -45,8 +49,16 @@ const cookieDomain = process.env.AUTH_COOKIE_DOMAIN;
 
 const SEND_CODE = "/email-otp/send-verification-otp";
 
-/** Sign-in codes that couldn't be emailed during the current request, by address. */
-const unsent = new Set<string>();
+/** Codes that couldn't be emailed during the current request: address → when. */
+const unsent = new Map<string, number>();
+
+/** Whether a code for this address failed to send just now (and forget it). */
+function takeUnsent(email: string): boolean {
+  const at = unsent.get(email);
+  unsent.delete(email);
+  // An entry no after hook took (another path) must not fail a later request.
+  return at !== undefined && Date.now() - at < 120_000;
+}
 
 function bodyEmail(body: unknown): string {
   const email = (body as { email?: unknown } | undefined)?.email;
@@ -131,9 +143,12 @@ export const auth = betterAuth({
       }
     }),
     after: createAuthMiddleware(async (ctx) => {
-      if (ctx.path !== SEND_CODE || bodyType(ctx.body) !== "sign-in") return;
-      // better-auth reports success even when the email failed: say so.
-      if (unsent.delete(bodyEmail(ctx.body)))
+      const email = bodyEmail(ctx.body);
+      if (!email || !takeUnsent(email)) return;
+      // better-auth reports success even when the email failed: say so. (A password
+      // sign-in of an unverified account already answers EMAIL_NOT_VERIFIED, and the
+      // page offers "Resend code".)
+      if (ctx.path === SEND_CODE || ctx.path === "/sign-up/email")
         throw new APIError("SERVICE_UNAVAILABLE", {
           code: "CODE_NOT_SENT",
           message: "We couldn't send a code just now.",
@@ -167,20 +182,18 @@ export const auth = betterAuth({
       otpLength: 6,
       expiresIn: OTP_MINUTES * 60,
       allowedAttempts: 5,
+      resendStrategy: "reuse", // a resend repeats the valid code: a late email still works
       sendVerificationOnSignUp: true,
       overrideDefaultEmailVerification: true,
       disableSignUp: true, // accounts are created only by email + password sign-up
       async sendVerificationOTP({ email, otp, type }) {
-        const sending = sendOtpEmail(email, otp, type).catch((e) => {
-          console.error(
-            `${type} code email failed:`,
-            e instanceof Error ? e.message : e,
-          );
-          if (type === "sign-in") unsent.add(email.trim().toLowerCase());
-        });
-        // Sign-in codes are awaited, so a failed email can offer the password (the
-        // after hook). The others go out in the background.
-        if (type === "sign-in") await sending;
+        // Awaited, so the after hook can report a failed email.
+        try {
+          await sendOtpEmail(email, otp, type);
+        } catch (e) {
+          console.error(`${type} code email failed: ${reason(e)}`);
+          unsent.set(email.trim().toLowerCase(), Date.now());
+        }
       },
     }),
     nextCookies(), // keep last: lets server actions set the session cookie

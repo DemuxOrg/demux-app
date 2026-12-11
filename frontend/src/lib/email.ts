@@ -4,8 +4,19 @@
  * Sent over SMTP from EMAIL_FROM (default "Demux <support@usedemux.com>"). Without
  * SMTP_HOST, codes are printed to the server log in development and refused in
  * production, so a misconfigured deploy fails loudly instead of locking users out.
+ *
+ * Delivery:
+ * - One pooled connection is kept open, so a code doesn't wait for a fresh TCP + TLS
+ *   handshake and SMTP login each time.
+ * - Short timeouts: a stuck mail server fails within seconds (then the login page
+ *   offers the password) instead of holding the request for minutes.
+ * - A failed send is tried once more (a dropped pooled connection, a 4xx greylist).
+ * - Each email has the code in its subject and a unique reference, so Gmail doesn't
+ *   fold a new code into the thread of an earlier one, and the code shows in the
+ *   notification.
  */
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { createTransport, type Transporter } from "nodemailer";
 
 const FROM = process.env.EMAIL_FROM || "Demux <support@usedemux.com>";
@@ -23,15 +34,20 @@ function smtp(): Transporter | null {
     auth: process.env.SMTP_USER
       ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD }
       : undefined,
+    pool: true,
+    maxConnections: 2,
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
   });
   return transport;
 }
 
 const SUBJECTS = {
-  "email-verification": "Your Demux verification code",
-  "sign-in": "Your Demux sign-in code",
-  "forget-password": "Your Demux password reset code",
-  "change-email": "Confirm your new Demux email",
+  "email-verification": "is your Demux verification code",
+  "sign-in": "is your Demux sign-in code",
+  "forget-password": "is your Demux password reset code",
+  "change-email": "confirms your new Demux email",
 } as const;
 
 export type OtpKind = keyof typeof SUBJECTS;
@@ -62,11 +78,38 @@ export async function sendOtpEmail(
     console.info(`[demux dev] ${kind} code for ${to}: ${otp}`);
     return;
   }
-  await t.sendMail({
+  const mail = {
     from: FROM,
     to,
-    subject: SUBJECTS[kind],
+    subject: `${otp} ${SUBJECTS[kind]}`,
     text: `Your Demux code is ${otp}. It expires in ${OTP_MINUTES} minutes.\n\nIf you didn't ask for this code, you can ignore this email.`,
     html: html(otp),
-  });
+    // A unique reference per email keeps Gmail from threading codes together.
+    headers: { "X-Entity-Ref-ID": randomUUID() },
+  };
+  try {
+    await t.sendMail(mail);
+  } catch (first) {
+    if (!retryable(first)) throw first;
+    console.warn(`${kind} code email: retrying after ${reason(first)}`);
+    await t.sendMail(mail);
+  }
+}
+
+/** Connection trouble or a temporary (4xx) refusal; not a rejected address or login. */
+function retryable(e: unknown): boolean {
+  const err = e as { responseCode?: number; code?: string };
+  if (typeof err.responseCode === "number")
+    return err.responseCode >= 400 && err.responseCode < 500;
+  return err.code !== "EAUTH" && err.code !== "EENVELOPE";
+}
+
+/** What went wrong, without the address or the code (safe to log). */
+export function reason(e: unknown): string {
+  const err = e as { responseCode?: number; code?: string; command?: string };
+  return (
+    [err.code, err.responseCode, err.command && `at ${err.command}`]
+      .filter(Boolean)
+      .join(" ") || "an error"
+  );
 }
