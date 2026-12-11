@@ -186,6 +186,33 @@ async def test_no_scheduled_sync_without_a_readable_mailbox(session, dev_user):
     assert ws.id not in await runs.workspaces_due_for_sync(session, 10)
 
 
+async def test_a_failed_sync_waits_the_interval_before_the_next_scheduled_one(session, dev_user):
+    """A failed sync leaves `last_synced_at` old. Without this, the scheduler (every
+    minute) queued the same failing sync again each minute, LLM calls included."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import MailProvider
+    from app.models.workspace import WorkspaceStatus
+
+    ws = Workspace(user_id=dev_user.id, name="orders", prompt="orders")
+    ws.status = WorkspaceStatus.READY
+    ws.mail_provider = MailProvider.GMAIL
+    ws.last_synced_at = datetime.now(UTC) - timedelta(hours=2)
+    session.add(ws)
+    await session.flush()
+    assert ws.id in await runs.workspaces_due_for_sync(session, 10)
+
+    failed = Run(workspace_id=ws.id, kind=RunKind.SYNC, status=RunStatus.FAILED, input={})
+    failed.finished_at = datetime.now(UTC) - timedelta(minutes=1)
+    session.add(failed)
+    await session.flush()
+    assert ws.id not in await runs.workspaces_due_for_sync(session, 10)
+
+    failed.finished_at = datetime.now(UTC) - timedelta(minutes=11)
+    await session.flush()
+    assert ws.id in await runs.workspaces_due_for_sync(session, 10)
+
+
 def _llm_call(user_id, cost: float, phase: str = "design", **ids) -> LLMCall:
     zero = Decimal(0)
     return LLMCall(
